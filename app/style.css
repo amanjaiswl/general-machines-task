@@ -1,0 +1,4 @@
+:root{--bg:#fff;--fg:#111;--muted:#666;--accent:#2457ff}
+@media (prefers-color-scheme:dark){:root{--bg:#111;--fg:#eee;--muted:#999}}
+body{margin:0;font:16px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+main{max-width:960px;margin:0 auto;padding:16px}
