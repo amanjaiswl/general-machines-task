@@ -4,7 +4,7 @@ import { TerraDrawMapLibreGLAdapter } from 'terra-draw-maplibre-gl-adapter';
 import { buildSite, envelopeTiers } from './envelope.js';
 import { makeDesigns, fmt } from './designs.js';
 import { makeFrame, open, centroidLL, distToSegment, pointInRing } from './geo.js';
-import { ZONE, BC } from './rules.js';
+import { ZONE, BC, TYPES, STATION_RADIUS } from './rules.js';
 import { loadRoads, matchEdges, bestEdge, roadLabel, otherRoads } from './roads.js';
 
 // Real sites in zone ย.10, outlines from OpenStreetMap (© OSM contributors).
@@ -20,10 +20,27 @@ const SAMPLE_PLOT = SITES[0].plot;
 
 // autoEdge: pick the frontage from real roads until the user picks an edge.
 // widthOverride: the user typed a width, so stop applying the estimate.
-const state = { plot: SAMPLE_PLOT, roadEdge: 0, roadWidth: 12, selected: 'A', showEnvelope: true, autoEdge: true, widthOverride: false };
+const state = { plot: SAMPLE_PLOT, roadEdge: 0, roadWidth: 12, selected: 'A', showEnvelope: true, autoEdge: true, widthOverride: false, type: 'condo' };
 const $ = id => document.getElementById(id);
 const empty = { type: 'FeatureCollection', features: [] };
 let zones = empty;
+let stations = null;   // null = not loaded / unavailable
+
+// Nearest mass-transit station to the plot (0 m if inside), in metres.
+function nearestStation(ringLL) {
+  if (!stations?.features.length) return null;
+  const frame = makeFrame(centroidLL(ringLL));
+  const ringM = ringLL.map(frame.toM);
+  let best = null;
+  for (const f of stations.features) {
+    const p = frame.toM(f.geometry.coordinates);
+    if (Math.hypot(p[0], p[1]) > 3000) continue;
+    let d = pointInRing(f.geometry.coordinates, ringLL) ? 0 : Infinity;
+    for (let i = 0; i < ringM.length; i++) d = Math.min(d, distToSegment(p, ringM[i], ringM[(i + 1) % ringM.length]));
+    if (!best || d < best.dist) best = { name: f.properties.name, network: f.properties.network, dist: d };
+  }
+  return best;
+}
 
 const map = new maplibregl.Map({
   container: 'map',
@@ -44,6 +61,12 @@ map.on('load', async () => {
   map.setPaintProperty('building-3d', 'fill-extrusion-opacity', 0.85);
 
   try { zones = await (await fetch('data/y10.geojson')).json(); } catch { zones = empty; }
+  fetch('data/stations.geojson').then(r => (r.ok ? r.json() : null)).then(j => { stations = j; schedule(); }).catch(() => {});
+
+  const typeSel = $('building-type');
+  typeSel.innerHTML = Object.entries(TYPES).map(([k, t]) => `<option value="${k}">${t.label}</option>`).join('');
+  typeSel.value = state.type;
+  typeSel.onchange = e => { state.type = e.target.value; schedule(); };
   map.addSource('zones', { type: 'geojson', data: zones });
   const firstSymbol = map.getStyle().layers.find(l => l.type === 'symbol')?.id;
   map.addLayer({ id: 'zones-fill', type: 'fill', source: 'zones', paint: { 'fill-color': '#8b5a2b', 'fill-opacity': 0.08 } }, firstSymbol);
@@ -210,7 +233,8 @@ function update() {
     $('road-reset').hidden = !(state.widthOverride && m);
   }
 
-  const site = buildSite(state.plot, { roadEdge: state.roadEdge, roadWidth: state.roadWidth });
+  const site = buildSite(state.plot, { roadEdge: state.roadEdge, roadWidth: state.roadWidth, type: state.type });
+  const station = nearestStation(ring);
   const subzone = plotInZone(ring);
   const zs = $('zone-status');
   zs.className = 'zone ' + (subzone ? 'ok' : 'bad');
@@ -229,7 +253,7 @@ function update() {
     return;
   }
 
-  const designs = makeDesigns(site, { inZone: !!subzone });
+  const designs = makeDesigns(site, { inZone: !!subzone, station });
   if (!designs.some(d => d.id === state.selected)) state.selected = 'A';
   const sel = designs.find(d => d.id === state.selected);
   const mode = site.modes[sel.mode];
@@ -258,6 +282,8 @@ function update() {
     ['Sky plane starts at', `${fmt(site.skyFree(H), 1)} m (high-rise)`],
     ['High-rise allowed here', site.hrSite.ok ? '<span class="pass">yes</span>'
       : `<span class="fail">no</span> (${!site.hrSite.frontageOk ? `frontage ${site.frontage.toFixed(1)} < ${BC.frontageMin} m` : `road ${site.W} < ${BC.hrRoadMin} m`})`],
+    ['Nearest transit station', stations === null ? 'station data unavailable'
+      : station ? `${station.name}, ${fmt(station.dist)} m ${station.dist <= STATION_RADIUS ? '<span class="pass">(≤ 500 m)</span>' : '(> 500 m)'}` : 'none within 3 km'],
   ].map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
 
   $('tabs').innerHTML = designs.map(d => `<button type="button" role="tab" aria-selected="${d.id === state.selected}" data-id="${d.id}">
@@ -270,10 +296,10 @@ function update() {
     <p class="verdict ${sel.pass ? 'pass' : 'fail'}">${sel.pass ? 'Fits every rule checked' : `Fails ${fails.length} rule${fails.length > 1 ? 's' : ''}: ${fails.map(c => c.label).join(', ')}`}</p>
     <dl>
       <dt>Class</dt><dd>${sel.klass}</dd>
-      <dt>Floors × height</dt><dd>${sel.floorsCount} × 3.2 m = ${fmt(sel.height, 1)} m</dd>
+      <dt>Floors × height</dt><dd>${sel.floorsCount} × ${sel.fh} m = ${fmt(sel.height, 1)} m</dd>
       <dt>Ground footprint</dt><dd>${fmt(sel.ground)} m²</dd>
       <dt>Total floor area</dt><dd>${fmt(sel.gfa)} m² (FAR ${(sel.gfa / site.area).toFixed(2)})</dd>
-      <dt>Units (est.)</dt><dd>~${fmt(sel.units)} at 35 m², 75% net</dd>
+      <dt>Yield (est.)</dt><dd>${sel.yieldText}</dd>
     </dl>
     <ul class="checks">${sel.checks.map(c => `<li class="${c.kind}">
       <span class="ic ${c.kind === 'note' ? '' : c.pass ? 'pass' : 'fail'}">${c.kind === 'note' ? 'i' : c.pass ? '✓' : '✗'}</span>

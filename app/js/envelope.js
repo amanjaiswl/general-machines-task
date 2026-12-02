@@ -1,9 +1,12 @@
 // The site model: plot geometry in metres plus the legal "allowed space" for
 // a high-rise (≥ 23 m) and a low-rise (< 23 m) condo in zone ย.10.
 import { makeFrame, open, signedArea, multiArea, setbackRegion, centroidLL, isSimple, clipHalfPlane, len, sub } from './geo.js';
-import { ZONE, BC, ASSUME, roadBuildingLine, lowSide } from './rules.js';
+import { ZONE, BC, TYPES, OPEN_LAND, roadBuildingLine, lowSide } from './rules.js';
 
-export function buildSite(plotLL, { roadEdge, roadWidth }) {
+export function buildSite(plotLL, { roadEdge, roadWidth, type = 'condo' }) {
+  const T = TYPES[type] || TYPES.condo;
+  const fh = T.floorHeight;
+  const openKey = T.residential ? 'residential' : 'other';
   const ringLL = open(plotLL);
   const frame = makeFrame(centroidLL(ringLL));
   const ringM = ringLL.map(frame.toM);
@@ -22,15 +25,15 @@ export function buildSite(plotLL, { roadEdge, roadWidth }) {
     high: {
       key: 'high', label: 'High-rise (≥ 23 m)',
       roadSetback: Math.max(BC.hrBoundary, buildingLine), sideSetback: BC.hrBoundary,
-      maxHeight: Infinity, openLand: BC.hrOpenLand,
+      maxHeight: Infinity, openLand: OPEN_LAND.high[openKey], openSrc: OPEN_LAND.high.src,
       gfaCap: Math.min(ZONE.far, BC.hrFarCap) * area * 1 > BC.hrBigGFA && !hrSite.bigRoadOk
         ? Math.min(BC.hrBigGFA, ZONE.far * area) : Math.min(ZONE.far, BC.hrFarCap) * area,
     },
     low: {
       key: 'low', label: 'Low-rise (< 23 m)',
       roadSetback: buildingLine, sideSetback: lowSide(BC.highRise - 0.01),
-      maxHeight: Math.floor((BC.highRise - 0.01) / ASSUME.floorHeight) * ASSUME.floorHeight,
-      openLand: BC.lowOpenLand, gfaCap: ZONE.far * area,
+      maxHeight: Math.floor((BC.highRise - 0.01) / fh) * fh,
+      openLand: OPEN_LAND.low[openKey], openSrc: OPEN_LAND.low.src, gfaCap: ZONE.far * area,
     },
   };
 
@@ -63,7 +66,7 @@ export function buildSite(plotLL, { roadEdge, roadWidth }) {
   const skyFree = mode => BC.skyFactor * (W + mode.roadSetback);
 
   return {
-    frame, ringM, ringLL, n, area, simple, W, roadEdge, roadA, roadB, frontage, buildingLine,
+    frame, ringM, ringLL, n, area, simple, W, roadEdge, roadA, roadB, frontage, buildingLine, type, T, fh,
     hrSite, modes, region, skyFree, clipAt, skyOffset,
     toLLMulti: mp => mp.map(poly => poly.map(ring => ring.map(frame.toLL))),
   };
@@ -71,7 +74,7 @@ export function buildSite(plotLL, { roadEdge, roadWidth }) {
 
 // Stepped envelope for display: one slab below the sky plane, then one per floor.
 export function envelopeTiers(site, mode, topHeight) {
-  const fh = ASSUME.floorHeight;
+  const fh = site.fh;
   const tiers = [];
   const h0 = Math.min(site.skyFree(mode), mode.maxHeight, topHeight);
   const base = site.region(mode, h0);

@@ -47,6 +47,51 @@ export const ASSUME = {
   minFloor: 150,           // m², smallest floor worth building
 };
 
+// Building types. Zone-use conditions are from the ย.10 rule text (P).
+// Parking ratios are from secondary sources (S) and are shown as notes.
+// stationOk: plot within 500 m of a mass-transit station.
+export const TYPES = {
+  condo: {
+    label: 'Condominium (อาคารอยู่อาศัยรวม)', residential: true, floorHeight: 3.2,
+    yieldOf: gfa => ({ n: Math.floor((gfa * 0.75) / 35), text: n => `~${n.toLocaleString('en-US')} units at 35 m², 75% net` }),
+    parking: (gfa) => ({ n: Math.ceil(gfa / 120), rule: '1 per 120 m² (Bangkok)' }),
+    eia: (gfa, n) => ({ required: n >= 80 || gfa >= 4000, rule: '≥ 80 units or ≥ 4,000 m²' }),
+    zoneUse: null,
+  },
+  hotel: {
+    label: 'Hotel (โรงแรม)', residential: false, floorHeight: 3.3,
+    yieldOf: gfa => ({ n: Math.floor(gfa / 50), text: n => `~${n.toLocaleString('en-US')} rooms at ~50 m² gross per key` }),
+    parking: (gfa, n) => ({ n: Math.ceil(n / 5), rule: '1 per 5 rooms (Bangkok)' }),
+    eia: (gfa, n) => ({ required: n >= 80, rule: '≥ 80 rooms' }),
+    // Largest floor area that keeps the hotel at ≤ 80 rooms when the exception does not apply.
+    zoneCap: (W, stationOk) => (W >= 12 || stationOk ? Infinity : 80 * 50),
+    zoneUse: (gfa, n, W, stationOk) => ({
+      label: 'Hotel size in ย.10', value: `${n} rooms`,
+      limit: '≤ 80 rooms, unless road ≥ 12 m or ≤ 500 m from a mass-transit station',
+      pass: n <= 80 || W >= 12 || stationOk, src: 'ย.10 ข้อ 17(8)',
+    }),
+  },
+  office: {
+    label: 'Office (สำนักงาน)', residential: false, floorHeight: 4.0,
+    yieldOf: gfa => ({ n: Math.floor(gfa * 0.8), text: n => `~${n.toLocaleString('en-US')} m² lettable (80%)` }),
+    parking: (gfa) => ({ n: Math.ceil(gfa / 60), rule: '1 per 60 m² (Bangkok)' }),
+    eia: () => ({ required: false, rule: 'not triggered by office use alone' }),
+    zoneCap: (W, stationOk) => (W >= 12 || stationOk ? Infinity : 10000),
+    zoneUse: (gfa, n, W, stationOk) => ({
+      label: 'Office size in ย.10', value: `${Math.round(gfa).toLocaleString('en-US')} m²`,
+      limit: '≤ 10,000 m², unless road ≥ 12 m or ≤ 500 m from a mass-transit station',
+      pass: gfa <= 10000 || W >= 12 || stationOk, src: 'ย.10 ข้อ 17(10)',
+    }),
+  },
+};
+
+export const OPEN_LAND = {
+  high: { residential: 0.30, other: 0.10, src: 'MR 33 ข้อ 6' },   // P
+  low: { residential: 0.30, other: 0.10, src: 'BMA ข้อ 52' },     // S
+};
+
+export const STATION_RADIUS = 500;   // m, ย.10 ข้อ 17 exceptions
+
 export const SRC = {
   far: 'ย.10 ข้อ 17(1)', osr: 'ย.10 ข้อ 17(2)', hrOpen: 'MR 33 ข้อ 6', lowOpen: 'BMA ข้อ 52',
   road: 'BMA ข้อ 50', hrBoundary: 'MR 33 ข้อ 4', lowSide: 'MR 55 ข้อ 50', sky: 'BMA ข้อ 49',

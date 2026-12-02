@@ -76,6 +76,43 @@ test('floor areas add up and FAR is respected', () => {
   }
 });
 
+test('building type changes floor height and open space', () => {
+  const office = buildSite(RECT, { roadEdge: 0, roadWidth: 12, type: 'office' });
+  assert.equal(office.modes.low.maxHeight, 20);            // 5 × 4.0 m < 23 m
+  assert.equal(office.modes.high.openLand, 0.10);          // MR 33 ข้อ 6(2)
+  const condo = buildSite(RECT, { roadEdge: 0, roadWidth: 12, type: 'condo' });
+  assert.ok(Math.abs(condo.modes.low.maxHeight - 22.4) < 1e-9);   // 7 × 3.2 m
+  assert.equal(condo.modes.high.openLand, 0.30);           // MR 33 ข้อ 6(1)
+});
+
+test('ย.10 hotel rule: > 80 rooms needs a 12 m road or a station within 500 m', () => {
+  const site = buildSite(RECT, { roadEdge: 0, roadWidth: 8, type: 'hotel' });
+  const rule = (ds, id) => ds.find(d => d.id === id).checks.find(c => c.label === 'Hotel size in ย.10');
+  // No station nearby: the big designs fail, and C is capped to ≤ 80 rooms and passes.
+  const far = makeDesigns(site, { inZone: true, station: { name: 'X', dist: 900 } });
+  assert.equal(rule(far, 'A').pass, false);
+  const c = far.find(d => d.id === 'C');
+  assert.ok(c.units <= 80 && c.units > 60, `capped low-rise hotel has ${c.units} rooms`);
+  assert.equal(rule(far, 'C').pass, true);
+  assert.ok(c.pass, 'capped C passes every rule');
+  // Station within 500 m: no cap, the large hotel is allowed.
+  const near = makeDesigns(site, { inZone: true, station: { name: 'X', dist: 300 } });
+  assert.ok(near.find(d => d.id === 'C').units > 80);
+  assert.equal(rule(near, 'C').pass, true);
+});
+
+test('ย.10 office rule: > 10,000 m² needs a 12 m road or a station within 500 m', () => {
+  const small = plot([[0, 0], [40, 0], [40, 40], [0, 40]]);   // low-rise office stays under 10,000 m²
+  const ok = makeDesigns(buildSite(small, { roadEdge: 0, roadWidth: 8, type: 'office' }), { inZone: true, station: null });
+  assert.equal(ok.find(d => d.id === 'C').checks.find(c => c.label === 'Office size in ย.10').pass, true);
+  const big = makeDesigns(buildSite(RECT, { roadEdge: 0, roadWidth: 8, type: 'office' }), { inZone: true, station: null });
+  const a = big.find(d => d.id === 'A'), c = big.find(d => d.id === 'C');
+  assert.ok(a.gfa > 10000);
+  assert.equal(a.checks.find(x => x.label === 'Office size in ย.10').pass, false);
+  assert.ok(c.gfa <= 10000 && c.gfa > 8000, `capped office C is ${c.gfa.toFixed(0)} m²`);
+  assert.ok(c.pass, 'capped office C passes');
+});
+
 test('30,000 m² cap applies to high-rise when road < 18 m', () => {
   const big = plot([[0, 0], [120, 0], [120, 80], [0, 80]]);   // 9,600 m² → FAR 8 = 76,800
   assert.equal(buildSite(big, { roadEdge: 0, roadWidth: 12 }).modes.high.gfaCap, 30000);

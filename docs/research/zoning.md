@@ -25,6 +25,12 @@ Source: `cpudgiapp.bangkok.go.th/arcgis/rest/services/GI_Platform/BMAGI_Planing/
 - **Condominiums (อาคารอยู่อาศัยรวม) are not on the restricted-use list.** ย.10 itself adds no road-width condition for a condo. Conditions are attached to other uses: hotels over 80 rooms, commerce over 5,000 m², offices over 10,000 m², and so on.
 - Clause 53: in ย.8–ย.10 and พ.2–พ.5, a "public building" that provides public open space or a park gets up to +20% FAR, with added floor area ≤ 5 × the open area. **?** whether a condo counts as a public building. Probably not, so no bonus is applied by default.
 
+## Building-type conditions in ย.10 (clause 17, restricted uses) — P
+- Hotel over 80 rooms: not allowed unless on a public road ≥ 12 m right-of-way or within 500 m of a mass-transit station (17(8)).
+- Office over 10,000 m² operating area: same exceptions (17(10)).
+- Commerce over 5,000 m²: 5,000–10,000 m² needs road ≥ 12 m or the station exception; over 10,000 m² needs road ≥ 16 m or the station exception (17(9)). Not modelled yet.
+- Open space for non-residential high-rise: ≥ 10% of land, or 30% if it includes any housing (MR 33 ข้อ 6(2), read in the primary text).
+
 ## How zoning combines with building control (condo in ย.10)
 - Floor area: GFA ≤ min(8 [zone], 10 [MR 33 ข้อ 5, high-rise]) × plot area = **8 × plot area**.
 - Open space: ≥ max(4% × GFA [zone], 30% × land [MR 33 ข้อ 6, high-rise residential]). At full FAR, 4% × 8 × land = **32% of land**, so the zone rule binds. At GFA below 7.5 × land, the 30% rule binds.
