@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Plot Envelope Bangkok</title>
+<meta name="description" content="What you can build on a Bangkok plot in zone ย.10: the rules, the allowed 3D space and concept designs with pass/fail checklists.">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@6.19.0/dist/maplibre-gl.css">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -21,13 +22,39 @@
 </script>
 </head>
 <body>
-<div id="map" aria-label="Map of the plot and its surroundings"></div>
+<div id="map" aria-label="3D map of the plot and its surroundings"></div>
+<div id="loading" role="status">Loading the map and Bangkok zoning data…</div>
+
+<div id="legend" aria-label="Map legend">
+  <div><i class="sw env"></i>Allowed space</div>
+  <div><i class="sw des"></i>Design (passes)</div>
+  <div><i class="sw desf"></i>Design (fails a rule)</div>
+  <div><i class="ln road"></i>Road edge of the plot</div>
+  <div><i class="ln osm"></i>Matched street (OSM)</div>
+  <div><i class="ln sel"></i>Edge being edited</div>
+  <div><i class="ln zone"></i>Zone ย.10 boundary</div>
+  <div><i class="sw ctx"></i>Existing buildings</div>
+</div>
+
 <aside id="panel">
   <header>
-    <h1>Plot envelope</h1>
+    <div class="titlebar">
+      <h1>Plot envelope</h1>
+      <button id="panel-toggle" type="button" class="secondary small" aria-expanded="true" aria-controls="panel-body">Hide panel</button>
+    </div>
     <p class="sub">What you can build on a Bangkok plot · zone ย.10</p>
     <p id="zone-status" class="zone"></p>
   </header>
+
+  <div id="panel-body">
+  <details id="howto" class="howto">
+    <summary>How to read this</summary>
+    <ol>
+      <li><b>Pick or draw a plot.</b> Real sites are preloaded; drag corners to reshape. Roads along the plot are found from OpenStreetMap; check their widths.</li>
+      <li><b>The blue volume is the allowed space</b>: setbacks from roads and neighbours, and the height limit that rises away from the road (2 × distance to the far side of the road).</li>
+      <li><b>Each design is a concept that fits.</b> Its checklist re-measures the geometry against each rule and cites the clause. ✂ floors are cut back by the height limit.</li>
+    </ol>
+  </details>
 
   <section>
     <h2>Plot</h2>
@@ -38,7 +65,7 @@
       <button id="btn-draw" type="button">Draw new plot</button>
       <button id="btn-edit" type="button" class="secondary">Edit corners</button>
     </div>
-    <p class="hint" id="draw-hint">Drag corners to reshape. Click an edge to set the road frontage.</p>
+    <p class="hint" id="draw-hint">Drag corners to reshape. Click an edge to edit its road.</p>
   </section>
 
   <section>
@@ -71,20 +98,30 @@
   </section>
 
   <section>
-    <h2>Site rules</h2>
-    <dl id="site"></dl>
-  </section>
-
-  <section>
     <h2>Designs</h2>
     <div id="tabs" class="tabs" role="tablist"></div>
     <div id="design"></div>
   </section>
 
+  <section>
+    <h2>Site rules</h2>
+    <dl id="site"></dl>
+  </section>
+
   <footer class="foot">
-    Rules: Bangkok Comprehensive Plan B.E. 2556 (in force; 4th revision pending), Building Control Act MR 33, BMA Building Control Ordinance 2544.
-    A concept tool, not a permit check. <a href="https://github.com/amanjaiswl/general-machines-task" target="_blank" rel="noopener">Sources and method</a>.
+    <details>
+      <summary>Assumptions and limits</summary>
+      <ul>
+        <li>A concept and feasibility tool, not a permit check. Confirm with the district office and a licensed architect.</li>
+        <li>Rules: Bangkok Comprehensive Plan B.E. 2556 (in force; the 4th revision is a draft), Building Control Act MR 33, BMA Building Control Ordinance 2544. Parking and EIA thresholds are from secondary sources.</li>
+        <li>Road widths are estimates from OpenStreetMap unless you type the surveyed right-of-way. Main roads tend to be underestimated.</li>
+        <li>Existing building heights come from OpenStreetMap and are indicative.</li>
+        <li>Not modelled: road-widening lines, the 80 m-road height relief, aviation limits, FAR bonuses, basements and parking area.</li>
+      </ul>
+    </details>
+    <p><a href="https://github.com/amanjaiswl/general-machines-task" target="_blank" rel="noopener">Sources, decisions and method</a> · Data © OpenStreetMap contributors, BMA City Planning Office</p>
   </footer>
+  </div>
 </aside>
 <script type="module" src="js/main.js"></script>
 </body>

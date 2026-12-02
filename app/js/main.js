@@ -62,7 +62,8 @@ function hideBuildingsOnPlot() {
 
 map.on('load', async () => {
   ['poi_r20', 'poi_r7', 'poi_r1'].forEach(id => map.getLayer(id) && map.setLayoutProperty(id, 'visibility', 'none'));
-  map.setPaintProperty('building-3d', 'fill-extrusion-opacity', 0.85);
+  // Context stays visible but see-through, so the plot is never hidden behind towers.
+  map.setPaintProperty('building-3d', 'fill-extrusion-opacity', 0.6);
 
   try { zones = await (await fetch('data/y10.geojson')).json(); } catch { zones = empty; }
   fetch('data/stations.geojson').then(r => (r.ok ? r.json() : null)).then(j => { stations = j; schedule(); }).catch(() => {});
@@ -149,17 +150,24 @@ map.on('load', async () => {
   $('btn-edit').onclick = () => { draw.setMode('select'); setPressed('edit'); $('draw-hint').textContent = 'Drag corners to reshape. Click an edge to edit its road.'; };
   setPressed('edit');
 
-  // Frame the plot, leaving room for the side panel (or the bottom sheet on phones).
-  const frameplot = () => {
-    const ring = open(state.plot);
-    const xs = ring.map(p => p[0]), ys = ring.map(p => p[1]);
-    const phone = window.innerWidth <= 640;
-    map.fitBounds([[Math.min(...xs), Math.min(...ys)], [Math.max(...xs), Math.max(...ys)]], {
-      padding: phone ? { top: 60, bottom: window.innerHeight * 0.5, left: 30, right: 30 } : { top: 140, bottom: 140, left: 420, right: 120 },
-      pitch: 58, bearing: 160, maxZoom: 18, duration: 0,
-    });
+  frameplot(160, 0);
+  state.frameNext = true;   // re-frame from the street once roads are known
+
+  // Panel toggle (phones) and the how-to, remembered per viewer.
+  const panel = $('panel'), toggle = $('panel-toggle'), legend = $('legend');
+  const setCollapsed = c => {
+    panel.classList.toggle('collapsed', c);
+    toggle.textContent = c ? 'Show panel' : 'Hide panel';
+    toggle.setAttribute('aria-expanded', String(!c));
+    legend.classList.toggle('hide-sm', !c);
   };
-  frameplot();
+  setCollapsed(false);
+  toggle.onclick = () => { setCollapsed(!panel.classList.contains('collapsed')); frameplot(map.getBearing(), 400); };
+  const howto = $('howto');
+  let seen = false;
+  try { seen = localStorage.getItem('howto-closed') === '1'; } catch { /* storage blocked */ }
+  howto.open = !seen && window.innerWidth > 640;
+  howto.ontoggle = () => { try { localStorage.setItem('howto-closed', howto.open ? '0' : '1'); } catch { /* ignore */ } };
 
   const pick = $('site-pick');
   pick.innerHTML = SITES.map(s => `<option value="${s.id}">${s.label}</option>`).join('') + '<option value="own">Your own plot (draw it)</option>';
@@ -171,7 +179,8 @@ map.on('load', async () => {
     loadIntoDraw(s.plot);
     state.plot = s.plot;
     resetRoads();
-    frameplot();
+    frameplot(map.getBearing(), 0);
+    state.frameNext = true;
     schedule();
   };
 
@@ -189,6 +198,25 @@ map.on('load', async () => {
 
   update();
 });
+
+// Frame the plot, leaving room for the side panel (or the bottom sheet on phones).
+function frameplot(bearing, duration = 800) {
+  const ring = open(state.plot);
+  const xs = ring.map(p => p[0]), ys = ring.map(p => p[1]);
+  const phone = window.innerWidth <= 640;
+  const collapsed = document.getElementById('panel').classList.contains('collapsed');
+  map.fitBounds([[Math.min(...xs), Math.min(...ys)], [Math.max(...xs), Math.max(...ys)]], {
+    padding: phone ? { top: 170, bottom: collapsed ? 90 : window.innerHeight * 0.55, left: 30, right: 30 } : { top: 160, bottom: 160, left: 430, right: 200 },
+    pitch: 52, bearing, maxZoom: 17.6, duration,
+  });
+}
+
+// Camera bearing that looks from the main road into the plot, turned 30° so
+// the view is diagonal (towers across the street block a straight-on view).
+const bearingFrom = site => {
+  const [ix, iy] = site.primary.inward;
+  return (Math.atan2(ix, iy) * 180) / Math.PI + 30;
+};
 
 // Coalesce rapid edits (vertex drags) into one recompute per frame.
 let queued = false;
@@ -256,6 +284,8 @@ function update() {
 
   const site = buildSite(state.plot, { roads: roadsIn, type: state.type });
   if (!state.activePicked || state.activeEdge == null || state.activeEdge >= ring.length) state.activeEdge = site.primary.edge;
+  if (state.frameNext && matches) { state.frameNext = false; frameplot(bearingFrom(site)); }
+  $('loading').classList.add('done');
   const station = nearestStation(ring);
   const subzone = plotInZone(ring);
   const zs = $('zone-status');
