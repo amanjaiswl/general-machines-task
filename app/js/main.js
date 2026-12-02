@@ -5,14 +5,22 @@ import { buildSite, envelopeTiers } from './envelope.js';
 import { makeDesigns, fmt } from './designs.js';
 import { makeFrame, open, centroidLL, distToSegment, pointInRing } from './geo.js';
 import { ZONE, BC } from './rules.js';
+import { loadRoads, matchEdges, bestEdge, roadLabel, otherRoads } from './roads.js';
 
-// Sample plot in zone ย.10-7 (Sukhumvit), so the tool shows a result on first open.
-const SAMPLE_PLOT = [
-  [100.56905, 13.73020], [100.56990, 13.73028], [100.56998, 13.72962],
-  [100.56950, 13.72950], [100.56935, 13.72985], [100.56900, 13.72982], [100.56905, 13.73020],
+// Real sites in zone ย.10, outlines from OpenStreetMap (© OSM contributors).
+const SITES = [
+  { id: 'skv53', label: 'SKV53, Sukhumvit Rd (ย.10-4) · former school site', osm: 303716617,
+    plot: [[100.5771814, 13.7253555], [100.5767599, 13.7260317], [100.5768192, 13.7262659], [100.5777663, 13.7260511], [100.5776086, 13.7250728], [100.5771814, 13.7253555]] },
+  { id: 'polo', label: 'Polo Club car park, Soi Pluk Chit (ย.10-5) · narrow soi', osm: 1155177558,
+    plot: [[100.550233, 13.7312477], [100.5505214, 13.7312555], [100.5507897, 13.7312621], [100.5507574, 13.7317027], [100.5505246, 13.7317053], [100.5505192, 13.7317956], [100.5502408, 13.7317864], [100.550233, 13.7312477]] },
+  { id: 'phunsuk', label: 'Construction site, Soi Phun Suk (ย.10-9) · irregular shape', osm: 1337200787,
+    plot: [[100.5468917, 13.7197903], [100.5468627, 13.7197648], [100.5467476, 13.7196635], [100.5466914, 13.719614], [100.5465907, 13.7195254], [100.5466158, 13.7194987], [100.5467443, 13.7193622], [100.5470751, 13.7190107], [100.5473494, 13.7193153], [100.5470875, 13.7195871], [100.546898, 13.7197838], [100.5468917, 13.7197903]] },
 ];
+const SAMPLE_PLOT = SITES[0].plot;
 
-const state = { plot: SAMPLE_PLOT, roadEdge: 0, roadWidth: 12, selected: 'A', showEnvelope: true };
+// autoEdge: pick the frontage from real roads until the user picks an edge.
+// widthOverride: the user typed a width, so stop applying the estimate.
+const state = { plot: SAMPLE_PLOT, roadEdge: 0, roadWidth: 12, selected: 'A', showEnvelope: true, autoEdge: true, widthOverride: false };
 const $ = id => document.getElementById(id);
 const empty = { type: 'FeatureCollection', features: [] };
 let zones = empty;
@@ -60,7 +68,10 @@ map.on('load', async () => {
       'fill-extrusion-opacity': 0.22,
     },
   });
+  map.addSource('matched-road', { type: 'geojson', data: empty });
+  map.addLayer({ id: 'matched-road', type: 'line', source: 'matched-road', paint: { 'line-color': '#f5a623', 'line-width': 5, 'line-opacity': 0.85, 'line-dasharray': [2, 1] } });
   map.addLayer({ id: 'road-edge', type: 'line', source: 'road-edge', paint: { 'line-color': '#e5484d', 'line-width': 6 } });
+  loadRoads().then(() => schedule()).catch(() => { $('road-info').textContent = 'Road data failed to load. Set the road edge and width by hand.'; });
 
   const draw = new TerraDraw({
     adapter: new TerraDrawMapLibreGLAdapter({ map }),
@@ -87,6 +98,8 @@ map.on('load', async () => {
     draw.setMode('select');
     setPressed('edit');
     state.roadEdge = 0;
+    state.autoEdge = true;
+    state.widthOverride = false;
     syncFromDraw();
   });
 
@@ -99,7 +112,7 @@ map.on('load', async () => {
     let best = -1, bestD = Infinity;
     ringM.forEach((a, i) => { const d = distToSegment(p, a, ringM[(i + 1) % ringM.length]); if (d < bestD) { bestD = d; best = i; } });
     const mPerPx = 156543.03 * Math.cos(e.lngLat.lat * Math.PI / 180) / 2 ** map.getZoom();
-    if (bestD < 14 * mPerPx) { state.roadEdge = best; schedule(); }
+    if (bestD < 14 * mPerPx) { state.roadEdge = best; state.autoEdge = false; state.widthOverride = false; schedule(); }
   });
 
   const setPressed = which => {
@@ -122,10 +135,32 @@ map.on('load', async () => {
   };
   frameplot();
 
-  const stepEdge = d => { const n = open(state.plot).length; state.roadEdge = (state.roadEdge + d + n) % n; schedule(); };
+  const pick = $('site-pick');
+  pick.innerHTML = SITES.map(s => `<option value="${s.id}">${s.label}</option>`).join('') + '<option value="own">Your own plot (draw it)</option>';
+  pick.onchange = () => {
+    const s = SITES.find(x => x.id === pick.value);
+    if (!s) { $('btn-draw').click(); return; }
+    draw.clear();
+    draw.setMode('select'); setPressed('edit');
+    draw.addFeatures([{ id: crypto.randomUUID(), type: 'Feature', properties: { mode: 'polygon' }, geometry: { type: 'Polygon', coordinates: [s.plot] } }]);
+    state.plot = s.plot; state.roadEdge = 0; state.autoEdge = true; state.widthOverride = false;
+    frameplot();
+    schedule();
+  };
+
+  const stepEdge = d => {
+    const n = open(state.plot).length;
+    state.roadEdge = (state.roadEdge + d + n) % n;
+    state.autoEdge = false; state.widthOverride = false;
+    schedule();
+  };
   $('edge-prev').onclick = () => stepEdge(-1);
   $('edge-next').onclick = () => stepEdge(1);
-  $('road-width').oninput = e => { const v = parseFloat(e.target.value); if (v >= 3 && v <= 80) { state.roadWidth = v; schedule(); } };
+  $('road-width').oninput = e => {
+    const v = parseFloat(e.target.value);
+    if (v >= 3 && v <= 80) { state.roadWidth = v; state.widthOverride = true; schedule(); }
+  };
+  $('road-reset').onclick = () => { state.widthOverride = false; schedule(); };
   $('show-envelope').onchange = e => { state.showEnvelope = e.target.checked; map.setLayoutProperty('envelope', 'visibility', e.target.checked ? 'visible' : 'none'); };
 
   update();
@@ -151,6 +186,30 @@ function update() {
   const ring = open(state.plot);
   if (ring.length < 3) return;
   const t0 = performance.now();
+
+  // Real roads: pick the frontage edge and estimate the width unless the user chose.
+  const matches = matchEdges(state.plot);
+  window.__matches = matches?.map(m => m && { name: roadLabel(m.props), hw: m.props.highway, est: m.props.est, dist: +m.dist.toFixed(1) });
+  if (matches) {
+    if (state.autoEdge) { const bi = bestEdge(matches); if (bi >= 0) state.roadEdge = bi; }
+    const m = matches[state.roadEdge];
+    if (m && !state.widthOverride) { state.roadWidth = m.props.est; $('road-width').value = m.props.est; }
+    const info = $('road-info');
+    if (m) {
+      const p = m.props;
+      const service = p.highway === 'service' ? ' · service road, may be private (not a public road)' : '';
+      info.innerHTML = `Faces <b>${roadLabel(p)}</b> · OSM ${p.highway}${service}<br>` + (state.widthOverride
+        ? `Using your width ${state.roadWidth} m (estimate was ${p.est} m: ${p.src})`
+        : `<span class="est">Estimated ${p.est} m</span> (${p.src}). Check the survey and type the real right-of-way.`)
+        + (() => { const o = otherRoads(matches, state.roadEdge); return o.length ? `<br>Also faces ${o.join(', ')}. Use ◀ ▶ to switch.` : ''; })();
+      map.getSource('matched-road')?.setData({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: m.coords } });
+    } else {
+      info.textContent = 'No public road found along this edge in OpenStreetMap. Pick the frontage edge and type the width.';
+      map.getSource('matched-road')?.setData(empty);
+    }
+    $('road-reset').hidden = !(state.widthOverride && m);
+  }
+
   const site = buildSite(state.plot, { roadEdge: state.roadEdge, roadWidth: state.roadWidth });
   const subzone = plotInZone(ring);
   const zs = $('zone-status');
