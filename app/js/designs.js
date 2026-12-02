@@ -35,11 +35,22 @@ function stack(site, mode, footprint, { maxFloors = 120 } = {}) {
 // coverCap optionally limits the footprint further (e.g. to force more floors).
 function coverageLimited(site, mode, targetGFA, coverCap = Infinity) {
   const maxCover = Math.min(site.area - requiredOpen(site, mode, targetGFA), coverCap);
-  let lo = 0, hi = 60;
+  // Upper bound for the extra setback: half the plot's larger extent empties any plot.
+  const xs = site.ringM.map(p => p[0]), ys = site.ringM.map(p => p[1]);
+  let lo = 0, hi = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)) / 2;
   if (multiArea(site.base(mode)) <= maxCover) return site.base(mode);
-  for (let k = 0; k < 14; k++) {          // 60 m / 2^14 ≈ 4 mm resolution
-    const mid = (lo + hi) / 2;
-    if (multiArea(site.base(mode, mid)) > maxCover) lo = mid; else hi = mid;
+  // Root of f(x) = area(x) − maxCover on [lo, hi] by the Illinois method
+  // (regula falsi that halves the stale end's weight): area(x) is smooth and
+  // monotone, so this converges in a handful of boolean ops instead of ~18.
+  // We return the hi side, where area ≤ maxCover, so open space is never short.
+  let flo = multiArea(site.base(mode)) - maxCover, fhi = -maxCover, side = 0;
+  for (let k = 0; k < 30 && hi - lo > 0.005; k++) {
+    let x = (lo * fhi - hi * flo) / (fhi - flo);
+    if (!(x > lo && x < hi)) x = (lo + hi) / 2;
+    const fx = multiArea(site.base(mode, x)) - maxCover;
+    if (Math.abs(fx) < 0.5 && fx <= 0) return site.base(mode, x);   // within 0.5 m², on the safe side
+    if (fx > 0) { lo = x; flo = fx; if (side === -1) fhi /= 2; side = -1; }
+    else { hi = x; fhi = fx; if (side === 1) flo /= 2; side = 1; }
   }
   return site.base(mode, hi);
 }
@@ -59,8 +70,12 @@ export function makeDesigns(site, opts) {
   {
     const minFloors = Math.ceil(BC.highRise / site.fh);
     const fp = coverageLimited(site, H, H.gfaCap, H.gfaCap / minFloors);
+    const capped = H.gfaCap < ZONE.far * site.area - 1;
     out.push(finish(site, H, {
-      id: 'A', name: 'Max-area slab', blurb: 'Fills the allowed space to reach the full FAR with the fewest floors.',
+      id: 'A', name: 'Max-area high-rise',
+      blurb: capped
+        ? `The most floor area a high-rise may have here: ${fmt(H.gfaCap)} m², because no road is ≥ ${BC.hrRoadMinBig} m (MR 33 ข้อ 2). A low-rise is not capped this way, so C can be larger.`
+        : 'The most floor area a high-rise may have here (FAR 8), on the fewest floors that keep it ≥ 23 m.',
       ...stack(site, H, fp),
     }, opts));
   }
@@ -141,11 +156,15 @@ function finish(site, mode, d, { inZone, station }) {
   const add = (label, value, limit, pass, src, kind = 'rule') => checks.push({ label, value, limit, pass, src, kind });
 
   add('Inside zone ย.10', inZone ? 'yes' : 'no', 'plot in ย.10', inZone, 'BMA GIS', 'site');
+  if (!fl.length) {
+    add('A usable floor fits', 'none', `a floor of at least ${ASSUME.minFloor} m² inside the setbacks${mode.key === 'high' ? ' (6 m from every boundary)' : ''}`,
+      false, mode.key === 'high' ? SRC.hrBoundary : SRC.road);
+  } else {
   add('Floor area ratio', (gfa / site.area).toFixed(2), `≤ ${ZONE.far}`, gfa <= ZONE.far * site.area + 1, SRC.far);
   if (isHigh) {
     const big = gfa > BC.hrBigGFA, minW = big ? BC.hrRoadMinBig : BC.hrRoadMin;
     const p = site.primary;
-    add('High-rise site: road frontage', `${p.frontage.toFixed(1)} m on ${roadName(p)} (${p.W} m)`,
+    add('High-rise site: road frontage', `${p.frontageRun.toFixed(1)} m on ${roadName(p)} (${p.W} m)`,
       `one side ≥ ${BC.frontageMin} m on a road ≥ ${minW} m${big ? ' (> 30,000 m²)' : ''}`,
       big ? site.hrSite.bigRoadOk : site.hrSite.ok, SRC.frontage);
   }
@@ -168,6 +187,7 @@ function finish(site, mode, d, { inZone, station }) {
   add('Permeable planting area', `${fmt(open * ZONE.permeableShare)} m² needed`, `≥ ${ZONE.permeableShare * 100}% of open space`, true, SRC.osr, 'note');
   add('Car parking', `${fmt(parking)} spaces`, `${park.rule} · secondary source, verify`, true, SRC.parking, 'note');
   add('Environmental impact assessment', eia.required ? 'required' : 'not required', eia.rule, true, SRC.eia, 'note');
+  }   // geometric and yield checks only exist when there is a building to measure
 
   const hard = checks.filter(c => c.kind !== 'note');
   return {

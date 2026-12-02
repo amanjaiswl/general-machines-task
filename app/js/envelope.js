@@ -30,17 +30,32 @@ export function buildSite(plotLL, opts) {
   });
   const roadEdges = new Set(roads.map(r => r.edge));
 
+  // A "side" of the plot can be drawn as several nearly collinear edges (or a
+  // gentle curve). For the frontage rule, sum each run of consecutive road edges
+  // that turn < 20° and
+  // carry the same width, and give every edge in the run the run's length.
+  const dirOf = r => Math.atan2(r.B[1] - r.A[1], r.B[0] - r.A[0]);
+  const byEdge = new Map(roads.map(r => [r.edge, r]));
+  for (const r of roads) {
+    let run = r.frontage;
+    const same = (a, b) => b && Math.abs(a.W - b.W) < 1e-9
+      && Math.abs(Math.atan2(Math.sin(dirOf(a) - dirOf(b)), Math.cos(dirOf(a) - dirOf(b)))) < (20 * Math.PI) / 180;
+    for (let k = 1, prev = r; k < n; k++) { const nx = byEdge.get((r.edge + k) % n); if (!same(prev, nx)) break; run += nx.frontage; prev = nx; }
+    for (let k = 1, prev = r; k < n; k++) { const pv = byEdge.get((r.edge - k + n) % n); if (!same(prev, pv)) break; run += pv.frontage; prev = pv; }
+    r.frontageRun = Math.min(run, roads.filter(x => Math.abs(x.W - r.W) < 1e-9).reduce((s, x) => s + x.frontage, 0));
+  }
+
   // MR 33 ข้อ 2: one side ≥ 12 m on a public road ≥ 10 m (≥ 18 m above 30,000 m²). Any road may qualify.
-  const qualifies = (r, minW) => r.frontage >= BC.frontageMin && r.W >= minW;
+  const qualifies = (r, minW) => r.frontageRun >= BC.frontageMin && r.W >= minW;
   const hrSite = {
     ok: roads.some(r => qualifies(r, BC.hrRoadMin)),
     bigRoadOk: roads.some(r => qualifies(r, BC.hrRoadMinBig)),
-    frontageOk: roads.some(r => r.frontage >= BC.frontageMin),
+    frontageOk: roads.some(r => r.frontageRun >= BC.frontageMin),
     roadOk: roads.some(r => r.W >= BC.hrRoadMin),
   };
   // Primary road: the one that best satisfies MR 33 ข้อ 2, else the widest.
   const primary = [...roads].sort((a, b) =>
-    (qualifies(b, BC.hrRoadMin) - qualifies(a, BC.hrRoadMin)) || (b.W - a.W) || (b.frontage - a.frontage))[0];
+    (qualifies(b, BC.hrRoadMin) - qualifies(a, BC.hrRoadMin)) || (b.W - a.W) || (b.frontageRun - a.frontageRun))[0];
 
   const farHigh = Math.min(ZONE.far, BC.hrFarCap) * area;
   const modes = {
@@ -97,7 +112,7 @@ export function buildSite(plotLL, opts) {
     frame, ringM, ringLL, n, area, simple, type, T, fh, roads, roadEdges, primary, hrSite, modes,
     // single-road aliases (primary road), used for display
     W: Math.max(...roads.map(r => r.W)), roadEdge: primary.edge, roadA: primary.A, roadB: primary.B,
-    frontage: primary.frontage, buildingLine: primary.buildingLine,
+    frontage: primary.frontageRun, buildingLine: primary.buildingLine,
     region, base, skyFree, clipAt, skyOffset, nearestRoad,
     toLLMulti: mp => mp.map(poly => poly.map(ring => ring.map(frame.toLL))),
   };

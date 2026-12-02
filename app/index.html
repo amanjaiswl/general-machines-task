@@ -81,8 +81,9 @@
     </div>
     <label class="check"><input id="edge-is-road" type="checkbox"> Public road along this edge <span class="swatch" aria-hidden="true"></span></label>
     <label>Road width, right-of-way (m)
-      <input id="road-width" type="number" min="3" max="80" step="0.5" value="12">
+      <input id="road-width" type="number" min="3" max="80" step="0.5" value="12" aria-describedby="width-msg">
     </label>
+    <p class="hint fail" id="width-msg" role="alert" hidden>Enter a width between 3 and 80 m. The last valid width is still in use.</p>
     <p class="hint" id="road-info">Looking up roads…</p>
     <button id="road-reset" type="button" class="secondary small" hidden>Use detected width</button>
   </section>

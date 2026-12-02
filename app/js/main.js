@@ -113,7 +113,10 @@ map.on('load', async () => {
   const loadIntoDraw = coords => draw.addFeatures([{ id: crypto.randomUUID(), type: 'Feature', properties: { mode: 'polygon' }, geometry: { type: 'Polygon', coordinates: [coords] } }]);
   loadIntoDraw(state.plot);
 
+  // While a new polygon is being drawn it is incomplete: keep showing the last
+  // complete plot and only take the new one when drawing finishes.
   const syncFromDraw = () => {
+    if (draw.getMode() === 'polygon') return;
     const f = draw.getSnapshot().find(x => x.geometry.type === 'Polygon');
     if (!f) return;
     state.plot = f.geometry.coordinates[0];
@@ -147,7 +150,12 @@ map.on('load', async () => {
     $('btn-edit').setAttribute('aria-pressed', String(which === 'edit'));
   };
   $('btn-draw').onclick = () => { draw.clear(); draw.setMode('polygon'); setPressed('draw'); $('draw-hint').textContent = 'Click to add corners. Click the first corner (or double-click) to finish.'; };
-  $('btn-edit').onclick = () => { draw.setMode('select'); setPressed('edit'); $('draw-hint').textContent = 'Drag corners to reshape. Click an edge to edit its road.'; };
+  $('btn-edit').onclick = () => {
+    draw.setMode('select'); setPressed('edit');
+    // Drawing abandoned (Escape, or switched back early): bring the last plot back.
+    if (!draw.getSnapshot().some(x => x.geometry.type === 'Polygon')) loadIntoDraw(state.plot);
+    $('draw-hint').textContent = 'Drag corners to reshape. Click an edge to edit its road.';
+  };
   setPressed('edit');
 
   frameplot(160, 0);
@@ -188,10 +196,24 @@ map.on('load', async () => {
   const stepEdge = d => { const n = open(state.plot).length; state.activeEdge = ((state.activeEdge ?? 0) + d + n) % n; state.activePicked = true; schedule(); };
   $('edge-prev').onclick = () => stepEdge(-1);
   $('edge-next').onclick = () => stepEdge(1);
-  $('edge-is-road').onchange = e => { user(state.activeEdge).on = e.target.checked; schedule(); };
-  $('road-width').oninput = e => {
-    const v = parseFloat(e.target.value);
-    if (v >= 3 && v <= 80) { Object.assign(user(state.activeEdge), { width: v, override: true, on: true }); schedule(); }
+  $('edge-is-road').onchange = e => { state.activePicked = true; user(state.activeEdge).on = e.target.checked; schedule(); };
+  // Width: apply only valid values (3–80 m); show the problem instead of ignoring it.
+  const wInput = $('road-width'), wMsg = $('width-msg');
+  const widthValid = v => Number.isFinite(v) && v >= 3 && v <= 80;
+  wInput.oninput = () => {
+    const v = Number(wInput.value);
+    const ok = wInput.value.trim() !== '' && widthValid(v);
+    wInput.classList.toggle('invalid', !ok);
+    wMsg.hidden = ok;
+    if (!ok) return;
+    state.activePicked = true;
+    Object.assign(user(state.activeEdge), { width: v, override: true, on: true });
+    schedule();
+  };
+  wInput.onchange = () => {   // on blur/enter, an invalid entry snaps back to the width in use
+    if (!wInput.classList.contains('invalid')) return;
+    wInput.classList.remove('invalid'); wMsg.hidden = true;
+    schedule();
   };
   $('road-reset').onclick = () => { const u = user(state.activeEdge); u.override = false; delete u.width; schedule(); };
   $('show-envelope').onchange = e => { state.showEnvelope = e.target.checked; map.setLayoutProperty('envelope', 'visibility', e.target.checked ? 'visible' : 'none'); };
@@ -235,6 +257,11 @@ function plotInZone(ring) {
 }
 
 // Which edges are roads, and how wide: road data unless the user said otherwise.
+// src: 'est' (OSM estimate), 'user' (typed), 'assumed' (no data: default 10 m).
+// If no edge adjoins a mapped road, the most likely edge is assumed to be the
+// access road (labelled as such). If the user switches every road off, the
+// result is empty: no road access, which the UI reports instead of inventing one.
+const ASSUMED_W = 10;
 function resolveRoads(ring, matches) {
   const n = ring.length;
   const autoOn = new Set();
@@ -245,11 +272,19 @@ function resolveRoads(ring, matches) {
     const u = state.edgeUser[i] || {};
     if (!(u.on ?? autoOn.has(i))) continue;
     const m = matches?.[i];
-    const useEst = m && !u.override;
-    roads.push({ edge: i, width: useEst ? m.props.est : (u.width ?? 10), name: m ? roadLabel(m.props) : '', estimated: !!useEst });
+    const src = u.override ? 'user' : m ? 'est' : 'assumed';
+    roads.push({ edge: i, width: src === 'user' ? u.width : src === 'est' ? m.props.est : ASSUMED_W, name: m ? roadLabel(m.props) : '', src });
   }
-  if (!roads.length) roads.push({ edge: 0, width: 10, name: '', estimated: false });   // a plot needs road access
   return roads;
+}
+
+// Drop repeated (or < 5 cm apart) consecutive corners: they make zero-length edges.
+function cleanRing(ringLL) {
+  const out = [];
+  const close = (a, b) => Math.abs(a[0] - b[0]) < 5e-7 && Math.abs(a[1] - b[1]) < 5e-7;
+  for (const p of ringLL) if (!out.length || !close(out.at(-1), p)) out.push(p);
+  while (out.length > 1 && close(out[0], out.at(-1))) out.pop();
+  return out;
 }
 
 function floorTable(sel, siteArea) {
@@ -272,19 +307,31 @@ function floorTable(sel, siteArea) {
     ${groups.some(g => g.cut) ? '<p class="hint">✂ floor cut back by the road sky plane (BMA ข้อ 49).</p>' : ''}</details>`;
 }
 
+// Clear the result panes and 3D layers with a message (bad outline, no road, …).
+function showProblem(html) {
+  $('site').innerHTML = `<dt class="fail">${html}</dt><dd></dd>`;
+  $('tabs').innerHTML = '';
+  $('design').innerHTML = `<p class="verdict fail">${html}</p>`;
+  map.getSource('envelope')?.setData(empty);
+  map.getSource('design')?.setData(empty);
+}
+
+const SRC_LABEL = { est: ' (est.)', user: ' (your width)', assumed: ' (assumed: no road data)' };
+
 function update() {
-  const ring = open(state.plot);
-  if (ring.length < 3) return;
+  const ring = cleanRing(open(state.plot));
+  if (ring.length < 3) { showProblem('The plot needs at least 3 distinct corners.'); return; }
+  const plotLL = [...ring, ring[0]];
   const t0 = performance.now();
   if (state.nEdges !== ring.length) { resetRoads(); state.nEdges = ring.length; }   // corners added/removed
 
-  const matches = matchEdges(state.plot);
+  const matches = matchEdges(plotLL);
   window.__matches = matches?.map(m => m && { name: roadLabel(m.props), hw: m.props.highway, est: m.props.est, dist: +m.dist.toFixed(1) });
   const roadsIn = resolveRoads(ring, matches);
 
-  const site = buildSite(state.plot, { roads: roadsIn, type: state.type });
-  if (!state.activePicked || state.activeEdge == null || state.activeEdge >= ring.length) state.activeEdge = site.primary.edge;
-  if (state.frameNext && matches) { state.frameNext = false; frameplot(bearingFrom(site)); }
+  const site = roadsIn.length ? buildSite(plotLL, { roads: roadsIn, type: state.type }) : null;
+  if (!state.activePicked || state.activeEdge == null || state.activeEdge >= ring.length) state.activeEdge = site ? site.primary.edge : 0;
+  if (site && state.frameNext && matches) { state.frameNext = false; frameplot(bearingFrom(site)); }
   $('loading').classList.add('done');
   const station = nearestStation(ring);
   const subzone = plotInZone(ring);
@@ -298,10 +345,11 @@ function update() {
   const aRoad = roadsIn.find(r => r.edge === ae);
   const am = matches?.[ae];
   const u = state.edgeUser[ae] || {};
-  $('edge-label').textContent = `Edge ${ae + 1} of ${ring.length} · ${(site.ringM && Math.hypot(site.ringM[(ae + 1) % ring.length][0] - site.ringM[ae][0], site.ringM[(ae + 1) % ring.length][1] - site.ringM[ae][1])).toFixed(1)} m`;
+  const fr = makeFrame(centroidLL(ring)), ea = fr.toM(ring[ae]), eb = fr.toM(ring[(ae + 1) % ring.length]);
+  $('edge-label').textContent = `Edge ${ae + 1} of ${ring.length} · ${Math.hypot(eb[0] - ea[0], eb[1] - ea[1]).toFixed(1)} m`;
   $('edge-is-road').checked = !!aRoad;
   const wInput = $('road-width');
-  if (document.activeElement !== wInput) wInput.value = aRoad ? aRoad.width : (am ? am.props.est : '');
+  if (document.activeElement !== wInput && !wInput.classList.contains('invalid')) wInput.value = aRoad ? aRoad.width : (am ? am.props.est : '');
   wInput.disabled = !aRoad;
   const info = $('road-info');
   if (!matches) info.textContent = 'Looking up roads…';
@@ -311,7 +359,9 @@ function update() {
     info.innerHTML = `<b>${roadLabel(p)}</b> · OSM ${p.highway}${service}<br>` + (u.override
       ? `Using your width ${u.width} m (estimate was ${p.est} m: ${p.src})`
       : `<span class="est">Estimated ${p.est} m</span> (${p.src}). Check the survey and type the real right-of-way.`);
-  } else info.textContent = aRoad ? 'No road found here in OpenStreetMap; using the width you set.' : 'No public road along this edge in OpenStreetMap: treated as a neighbour boundary.';
+  } else if (aRoad?.src === 'assumed') {
+    info.innerHTML = `<span class="est">No mapped road here; assuming a ${ASSUMED_W} m public road.</span> Type the real right-of-way, or untick if this edge is not a road.`;
+  } else info.textContent = aRoad ? 'No road found here in OpenStreetMap; using the width you set.' : 'Not a road: treated as a neighbour boundary.';
   $('road-reset').hidden = !(u.override && am);
   map.getSource('matched-road')?.setData({ type: 'FeatureCollection', features: roadsIn.map(r => matches?.[r.edge]).filter(Boolean)
     .map(m => ({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: m.coords } })) });
@@ -320,10 +370,14 @@ function update() {
   map.getSource('active-edge').setData({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: seg(ae) } });
   hideBuildingsOnPlot();
 
+  if (!site) {
+    $('roads-summary').innerHTML = '<span class="fail">No road marked.</span>';
+    showProblem('No public road access: a building permit needs the plot to reach a public road. Pick the edge that faces the road and tick “Public road along this edge”.');
+    return;
+  }
   if (!site.simple) {
-    $('site').innerHTML = '<dt class="fail">The plot outline crosses itself. Move a corner so edges do not intersect.</dt><dd></dd>';
-    $('tabs').innerHTML = ''; $('design').innerHTML = ''; $('roads-summary').textContent = '';
-    map.getSource('envelope').setData(empty); map.getSource('design').setData(empty);
+    $('roads-summary').textContent = '';
+    showProblem('The plot outline crosses itself. Move a corner so the edges do not intersect.');
     return;
   }
 
@@ -334,7 +388,7 @@ function update() {
   const top = Math.max(sel.height * 1.12, sel.height + 6, 24);
   const tiers = envelopeTiers(site, mode, mode.maxHeight === Infinity ? top : mode.maxHeight, sel.gov);
 
-  $('roads-summary').innerHTML = `Roads used: ${site.roads.map(r => `<b>${r.name || `edge ${r.edge + 1}`}</b> ${r.W} m${roadsIn.find(x => x.edge === r.edge)?.estimated ? ' (est.)' : ''}`).join(', ')}.`
+  $('roads-summary').innerHTML = `Roads used: ${site.roads.map(r => `<b>${r.name || `edge ${r.edge + 1}`}</b> ${r.W} m${SRC_LABEL[roadsIn.find(x => x.edge === r.edge)?.src] || ''}`).join(', ')}.`
     + (site.roads.length > 1 ? `<br>Height is measured from the road nearest the building (BMA ข้อ 49): for design ${sel.id}, ${sel.govName}.` : '');
 
   map.getSource('envelope').setData({

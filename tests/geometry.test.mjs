@@ -138,6 +138,31 @@ test('corner plot: sky plane follows the road nearest the building (BMA ข้�
   assert.equal(a.checks.filter(c => c.label.startsWith('Distance to edge')).length, 2);
 });
 
+test('QA: a road side split into collinear pieces keeps its full frontage', () => {
+  const split = plot([[0, 0], [15, 0], [32, 0], [50, 0], [68, 0], [85, 0], [100, 0], [100, 60], [0, 60]]);
+  const roads = [0, 1, 2, 3, 4, 5].map(edge => ({ edge, width: 12 }));
+  const s = buildSite(split, { roads });
+  near(s.primary.frontageRun, 100, 0.5, 'frontage run');
+  assert.equal(s.hrSite.ok, true);
+});
+
+test('QA: a plot too small for any floor fails with a reason, not silently', () => {
+  const tiny = plot([[0, 0], [10, 0], [10, 10], [0, 10]]);
+  for (const d of makeDesigns(buildSite(tiny, { roadEdge: 0, roadWidth: 12 }), { inZone: true, station: null })) {
+    assert.equal(d.pass, false, d.id);
+    const c = d.checks.find(x => x.label === 'A usable floor fits');
+    assert.ok(c && c.pass === false, `${d.id} has the explicit failing check`);
+  }
+});
+
+test('QA: a huge plot still gets a capped high-rise (bisection bound)', () => {
+  const huge = plot([[0, 0], [500, 0], [500, 500], [0, 500]]);
+  const a = makeDesigns(buildSite(huge, { roadEdge: 0, roadWidth: 12 }), { inZone: true, station: null }).find(d => d.id === 'A');
+  assert.ok(a.floorsCount >= 8, `A has ${a.floorsCount} floors`);
+  assert.ok(a.gfa <= 30000 + 1 && a.gfa > 25000, `A gfa ${a.gfa.toFixed(0)}`);
+  assert.ok(a.pass, JSON.stringify(a.checks.filter(c => !c.pass)));
+});
+
 test('30,000 m² cap applies to high-rise when road < 18 m', () => {
   const big = plot([[0, 0], [120, 0], [120, 80], [0, 80]]);   // 9,600 m² → FAR 8 = 76,800
   assert.equal(buildSite(big, { roadEdge: 0, roadWidth: 12 }).modes.high.gfaCap, 30000);
