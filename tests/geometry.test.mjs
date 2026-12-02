@@ -113,6 +113,31 @@ test('ย.10 office rule: > 10,000 m² needs a 12 m road or a station within 500
   assert.ok(c.pass, 'capped office C passes');
 });
 
+test('corner plot: each road gets its own building line', () => {
+  const roads = [{ edge: 0, width: 20 }, { edge: 1, width: 8 }];
+  const s = buildSite(RECT, { roads });
+  near(multiArea(s.base(s.modes.high)), 88 * 48, 88 * 48 * 0.003, 'high-rise 6 m all round');
+  // low-rise: 2 m (20 m road, 1/10) + 2 m (8 m road, 6 − 8/2) + 3 m on the two other sides
+  near(multiArea(s.base(s.modes.low)), 95 * 55, 95 * 55 * 0.003, 'low-rise per-road lines');
+});
+
+test('corner plot: one qualifying road is enough for a high-rise (MR 33 ข้อ 2)', () => {
+  const s = buildSite(RECT, { roads: [{ edge: 0, width: 20 }, { edge: 1, width: 8 }] });
+  assert.equal(s.hrSite.ok, true);
+  assert.equal(s.primary.W, 20);
+  assert.equal(buildSite(RECT, { roads: [{ edge: 0, width: 8 }, { edge: 1, width: 8 }] }).hrSite.ok, false);
+});
+
+test('corner plot: sky plane follows the road nearest the building (BMA ข้อ 49)', () => {
+  const s = buildSite(RECT, { roads: [{ edge: 0, width: 20 }, { edge: 1, width: 8 }] });
+  const ds = makeDesigns(s, { inZone: true, station: null });
+  const a = ds.find(d => d.id === 'A');
+  assert.equal(a.gov.W, 8, 'tie at 6 m goes to the narrower road');
+  assert.ok(a.pass, JSON.stringify(a.checks.filter(c => !c.pass)));
+  // a road-side check exists for each road
+  assert.equal(a.checks.filter(c => c.label.startsWith('Distance to edge')).length, 2);
+});
+
 test('30,000 m² cap applies to high-rise when road < 18 m', () => {
   const big = plot([[0, 0], [120, 0], [120, 80], [0, 80]]);   // 9,600 m² → FAR 8 = 76,800
   assert.equal(buildSite(big, { roadEdge: 0, roadWidth: 12 }).modes.high.gfaCap, 30000);

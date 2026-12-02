@@ -8,8 +8,11 @@ function requiredOpen(site, mode, gfa) {
 }
 
 // Stack floors inside the allowed space until the floor-area cap is reached.
+// Height is governed by the road nearest the building (BMA ข้อ 49).
 function stack(site, mode, footprint, { maxFloors = 120 } = {}) {
   const fh = site.fh;
+  const gov = footprint.length ? site.nearestRoad(footprint) : site.primary;
+  const fullArea = multiArea(footprint);
   const floors = [];
   let gfa = 0;
   for (let i = 0; i < maxFloors; i++) {
@@ -17,29 +20,28 @@ function stack(site, mode, footprint, { maxFloors = 120 } = {}) {
     if (top > mode.maxHeight + 1e-6) break;
     // The footprint already lies inside the setback region, so the floor is
     // just the footprint clipped by the sky-plane half-plane at this height.
-    const mp = site.skyOffset(top) > 0 ? site.clipAt(footprint, top) : footprint;
+    const mp = site.skyOffset(top, gov) > 0 ? site.clipAt(footprint, top, gov) : footprint;
     const area = multiArea(mp);
     if (area < ASSUME.minFloor) break;
     if (gfa + area > mode.gfaCap + 1e-6) break;
-    floors.push({ base, top, mp, area });
+    floors.push({ base, top, mp, area, cut: area < fullArea - 0.5 });
     gfa += area;
   }
-  return { floors, gfa };
+  return { floors, gfa, gov };
 }
 
 // Ground footprint shrunk with an extra uniform setback until the ground
 // coverage leaves the required open space (bisection on the extra distance).
 // coverCap optionally limits the footprint further (e.g. to force more floors).
 function coverageLimited(site, mode, targetGFA, coverCap = Infinity) {
-  const fh = site.fh;
   const maxCover = Math.min(site.area - requiredOpen(site, mode, targetGFA), coverCap);
   let lo = 0, hi = 60;
-  if (multiArea(site.region(mode, fh)) <= maxCover) return site.region(mode, fh);
+  if (multiArea(site.base(mode)) <= maxCover) return site.base(mode);
   for (let k = 0; k < 14; k++) {          // 60 m / 2^14 ≈ 4 mm resolution
     const mid = (lo + hi) / 2;
-    if (multiArea(site.region(mode, fh, mid)) > maxCover) lo = mid; else hi = mid;
+    if (multiArea(site.base(mode, mid)) > maxCover) lo = mid; else hi = mid;
   }
-  return site.region(mode, fh, hi);
+  return site.base(mode, hi);
 }
 
 function rectAround(c, u, halfU, halfV) {
@@ -118,17 +120,22 @@ function finish(site, mode, d, { inZone, station }) {
   const reqOpen = requiredOpen(site, mode, gfa);
   const isHigh = height >= BC.highRise;
 
-  // Measured distances, taken over every floor.
-  let roadMin = Infinity, sideMin = Infinity, skyWorst = Infinity;
+  // Measured on the final geometry, over every floor. The governing road for
+  // the sky plane is re-derived as the road nearest the actual building.
+  const gov = fl.length ? site.nearestRoad(fl[0].mp) : site.primary;
+  const roadMin = new Map(site.roads.map(rd => [rd.edge, Infinity]));
+  let sideMin = Infinity, skyWorst = Infinity;
   const r = site.ringM, n = site.n;
   for (const f of fl) {
-    roadMin = Math.min(roadMin, mpDistToSegment(f.mp, site.roadA, site.roadB));
-    for (let i = 0; i < n; i++) if (i !== site.roadEdge) sideMin = Math.min(sideMin, mpDistToSegment(f.mp, r[i], r[(i + 1) % n]));
+    for (const rd of site.roads) roadMin.set(rd.edge, Math.min(roadMin.get(rd.edge), mpDistToSegment(f.mp, rd.A, rd.B)));
+    for (let i = 0; i < n; i++) if (!site.roadEdges.has(i)) sideMin = Math.min(sideMin, mpDistToSegment(f.mp, r[i], r[(i + 1) % n]));
     for (const p of mpVertices(f.mp)) {
-      const allowed = BC.skyFactor * (site.W + distToLine(p, site.roadA, site.roadB));
+      const allowed = BC.skyFactor * (gov.W + distToLine(p, gov.A, gov.B));
       skyWorst = Math.min(skyWorst, allowed - f.top);
     }
   }
+  const allRoadMin = Math.min(...roadMin.values());
+  const roadName = rd => rd.name || `edge ${rd.edge + 1}`;
   const tol = 0.05;
   const checks = [];
   const add = (label, value, limit, pass, src, kind = 'rule') => checks.push({ label, value, limit, pass, src, kind });
@@ -136,9 +143,11 @@ function finish(site, mode, d, { inZone, station }) {
   add('Inside zone ย.10', inZone ? 'yes' : 'no', 'plot in ย.10', inZone, 'BMA GIS', 'site');
   add('Floor area ratio', (gfa / site.area).toFixed(2), `≤ ${ZONE.far}`, gfa <= ZONE.far * site.area + 1, SRC.far);
   if (isHigh) {
-    add('High-rise site: frontage', `${site.frontage.toFixed(1)} m`, `≥ ${BC.frontageMin} m`, site.hrSite.frontageOk, SRC.frontage);
-    add('High-rise site: road width', `${site.W} m`, gfa > BC.hrBigGFA ? `≥ ${BC.hrRoadMinBig} m (> 30,000 m²)` : `≥ ${BC.hrRoadMin} m`,
-      gfa > BC.hrBigGFA ? site.hrSite.bigRoadOk : site.hrSite.roadOk, SRC.frontage);
+    const big = gfa > BC.hrBigGFA, minW = big ? BC.hrRoadMinBig : BC.hrRoadMin;
+    const p = site.primary;
+    add('High-rise site: road frontage', `${p.frontage.toFixed(1)} m on ${roadName(p)} (${p.W} m)`,
+      `one side ≥ ${BC.frontageMin} m on a road ≥ ${minW} m${big ? ' (> 30,000 m²)' : ''}`,
+      big ? site.hrSite.bigRoadOk : site.hrSite.ok, SRC.frontage);
   }
   if (T.zoneUse) {
     const z = T.zoneUse(gfa, units, site.W, stationOk);
@@ -146,19 +155,23 @@ function finish(site, mode, d, { inZone, station }) {
   }
   add('Open space', `${fmt(open)} m²`, `≥ ${fmt(reqOpen)} m² (${ZONE.osrPct}% of floor area or ${mode.openLand * 100}% of land)`,
     open >= reqOpen - 1, `${SRC.osr}, ${mode.openSrc}`);
-  add('Distance to road edge', fl.length ? `${roadMin.toFixed(1)} m` : '–', `≥ ${mode.roadSetback.toFixed(1)} m`, roadMin >= mode.roadSetback - tol,
-    isHigh ? `${SRC.road}, ${SRC.hrBoundary}` : SRC.road);
+  for (const rd of site.roads) {
+    const need = mode.setbackOf(rd), got = roadMin.get(rd.edge);
+    add(`Distance to ${roadName(rd)}`, fl.length ? `${got.toFixed(1)} m` : '–', `≥ ${need.toFixed(1)} m (road ${rd.W} m)`, got >= need - tol,
+      isHigh ? `${SRC.road}, ${SRC.hrBoundary}` : SRC.road);
+  }
   add(isHigh ? 'Distance to neighbours (all sides)' : 'Distance to neighbours', fl.length ? `${sideMin === Infinity ? '–' : sideMin.toFixed(1) + ' m'}` : '–',
     `≥ ${mode.sideSetback} m`, sideMin >= mode.sideSetback - tol, isHigh ? SRC.hrBoundary : SRC.lowSide);
-  add('Height vs road (sky plane)', fl.length ? `${Math.max(0, skyWorst).toFixed(1)} m spare` : '–', '≤ 2 × distance to far side of road', skyWorst >= -tol, SRC.sky);
-  if (isHigh) add('Fire lane around building', `${Math.min(roadMin, sideMin).toFixed(1)} m clear`, `≥ ${BC.fireLane} m`, Math.min(roadMin, sideMin) >= BC.fireLane - tol, SRC.fire);
+  add('Height vs road (sky plane)', fl.length ? `${Math.max(0, skyWorst).toFixed(1)} m spare` : '–',
+    `≤ 2 × distance to far side of the nearest road: ${roadName(gov)} (${gov.W} m)`, skyWorst >= -tol, SRC.sky);
+  if (isHigh) add('Fire lane around building', `${Math.min(allRoadMin, sideMin).toFixed(1)} m clear`, `≥ ${BC.fireLane} m`, Math.min(allRoadMin, sideMin) >= BC.fireLane - tol, SRC.fire);
   add('Permeable planting area', `${fmt(open * ZONE.permeableShare)} m² needed`, `≥ ${ZONE.permeableShare * 100}% of open space`, true, SRC.osr, 'note');
   add('Car parking', `${fmt(parking)} spaces`, `${park.rule} · secondary source, verify`, true, SRC.parking, 'note');
   add('Environmental impact assessment', eia.required ? 'required' : 'not required', eia.rule, true, SRC.eia, 'note');
 
   const hard = checks.filter(c => c.kind !== 'note');
   return {
-    ...d, mode: mode.key, height, ground, gfa, units, yieldText: yld.text(units), parking, open, reqOpen, isHigh, floorsCount: fl.length, fh: site.fh,
+    ...d, gov, govName: roadName(gov), mode: mode.key, height, ground, gfa, units, yieldText: yld.text(units), parking, open, reqOpen, isHigh, floorsCount: fl.length, fh: site.fh,
     typicalFloor: fl.length ? fl[Math.floor(fl.length / 2)].area : 0,
     klass: isHigh ? (gfa >= BC.extraLarge ? 'High-rise, extra-large' : 'High-rise') : (gfa > 2000 ? 'Large building' : 'Building'),
     checks, pass: fl.length > 0 && hard.every(c => c.pass),

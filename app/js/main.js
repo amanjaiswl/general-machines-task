@@ -5,7 +5,7 @@ import { buildSite, envelopeTiers } from './envelope.js';
 import { makeDesigns, fmt } from './designs.js';
 import { makeFrame, open, centroidLL, distToSegment, pointInRing } from './geo.js';
 import { ZONE, BC, TYPES, STATION_RADIUS } from './rules.js';
-import { loadRoads, matchEdges, bestEdge, roadLabel, otherRoads } from './roads.js';
+import { loadRoads, matchEdges, bestEdge, roadLabel, adjoins } from './roads.js';
 
 // Real sites in zone ย.10, outlines from OpenStreetMap (© OSM contributors).
 const SITES = [
@@ -16,11 +16,15 @@ const SITES = [
   { id: 'phunsuk', label: 'Construction site, Soi Phun Suk (ย.10-9) · irregular shape', osm: 1337200787,
     plot: [[100.5468917, 13.7197903], [100.5468627, 13.7197648], [100.5467476, 13.7196635], [100.5466914, 13.719614], [100.5465907, 13.7195254], [100.5466158, 13.7194987], [100.5467443, 13.7193622], [100.5470751, 13.7190107], [100.5473494, 13.7193153], [100.5470875, 13.7195871], [100.546898, 13.7197838], [100.5468917, 13.7197903]] },
 ];
-const SAMPLE_PLOT = SITES[0].plot;
 
-// autoEdge: pick the frontage from real roads until the user picks an edge.
-// widthOverride: the user typed a width, so stop applying the estimate.
-const state = { plot: SAMPLE_PLOT, roadEdge: 0, roadWidth: 12, selected: 'A', showEnvelope: true, autoEdge: true, widthOverride: false, type: 'condo' };
+// edgeUser[i]: what the user set for edge i: { on?: bool, width?: number, override?: bool }.
+// Edges the user has not touched follow the road data.
+const state = {
+  plot: SITES[0].plot, edgeUser: {}, activeEdge: null, nEdges: 0,
+  selected: 'A', showEnvelope: true, type: 'condo',
+};
+// activeEdge follows the main road until the user picks an edge (activePicked).
+const resetRoads = () => { state.edgeUser = {}; state.activeEdge = null; state.activePicked = false; };
 const $ = id => document.getElementById(id);
 const empty = { type: 'FeatureCollection', features: [] };
 let zones = empty;
@@ -45,7 +49,7 @@ function nearestStation(ringLL) {
 const map = new maplibregl.Map({
   container: 'map',
   style: 'https://tiles.openfreemap.org/styles/liberty',
-  center: centroidLL(SAMPLE_PLOT), zoom: 17.1, pitch: 58, bearing: 160,
+  center: centroidLL(state.plot), zoom: 17.1, pitch: 58, bearing: 160,
   attributionControl: { compact: true, customAttribution: 'Zoning © BMA City Planning Office' },
 });
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
@@ -67,6 +71,7 @@ map.on('load', async () => {
   typeSel.innerHTML = Object.entries(TYPES).map(([k, t]) => `<option value="${k}">${t.label}</option>`).join('');
   typeSel.value = state.type;
   typeSel.onchange = e => { state.type = e.target.value; schedule(); };
+
   map.addSource('zones', { type: 'geojson', data: zones });
   const firstSymbol = map.getStyle().layers.find(l => l.type === 'symbol')?.id;
   map.addLayer({ id: 'zones-fill', type: 'fill', source: 'zones', paint: { 'fill-color': '#8b5a2b', 'fill-opacity': 0.08 } }, firstSymbol);
@@ -75,6 +80,8 @@ map.on('load', async () => {
   map.addSource('envelope', { type: 'geojson', data: empty });
   map.addSource('design', { type: 'geojson', data: empty });
   map.addSource('road-edge', { type: 'geojson', data: empty });
+  map.addSource('active-edge', { type: 'geojson', data: empty });
+  map.addSource('matched-road', { type: 'geojson', data: empty });
   map.addLayer({
     id: 'design', type: 'fill-extrusion', source: 'design',
     paint: {
@@ -86,15 +93,12 @@ map.on('load', async () => {
   });
   map.addLayer({
     id: 'envelope', type: 'fill-extrusion', source: 'envelope',
-    paint: {
-      'fill-extrusion-color': '#2f6bff', 'fill-extrusion-height': ['get', 'top'], 'fill-extrusion-base': ['get', 'base'],
-      'fill-extrusion-opacity': 0.22,
-    },
+    paint: { 'fill-extrusion-color': '#2f6bff', 'fill-extrusion-height': ['get', 'top'], 'fill-extrusion-base': ['get', 'base'], 'fill-extrusion-opacity': 0.22 },
   });
-  map.addSource('matched-road', { type: 'geojson', data: empty });
   map.addLayer({ id: 'matched-road', type: 'line', source: 'matched-road', paint: { 'line-color': '#f5a623', 'line-width': 5, 'line-opacity': 0.85, 'line-dasharray': [2, 1] } });
+  map.addLayer({ id: 'active-edge', type: 'line', source: 'active-edge', paint: { 'line-color': '#ffffff', 'line-width': 11, 'line-opacity': 0.9 } });
   map.addLayer({ id: 'road-edge', type: 'line', source: 'road-edge', paint: { 'line-color': '#e5484d', 'line-width': 6 } });
-  loadRoads().then(() => schedule()).catch(() => { $('road-info').textContent = 'Road data failed to load. Set the road edge and width by hand.'; });
+  loadRoads().then(() => schedule()).catch(() => { $('road-info').textContent = 'Road data failed to load. Mark road edges and widths by hand.'; });
 
   const draw = new TerraDraw({
     adapter: new TerraDrawMapLibreGLAdapter({ map }),
@@ -105,13 +109,13 @@ map.on('load', async () => {
   });
   draw.start();
   draw.setMode('select');
-  draw.addFeatures([{ id: crypto.randomUUID(), type: 'Feature', properties: { mode: 'polygon' }, geometry: { type: 'Polygon', coordinates: [state.plot] } }]);
+  const loadIntoDraw = coords => draw.addFeatures([{ id: crypto.randomUUID(), type: 'Feature', properties: { mode: 'polygon' }, geometry: { type: 'Polygon', coordinates: [coords] } }]);
+  loadIntoDraw(state.plot);
 
   const syncFromDraw = () => {
     const f = draw.getSnapshot().find(x => x.geometry.type === 'Polygon');
     if (!f) return;
     state.plot = f.geometry.coordinates[0];
-    if (state.roadEdge >= open(state.plot).length) state.roadEdge = 0;
     schedule();
   };
   draw.on('change', (ids, type) => { if (type !== 'styling') syncFromDraw(); });
@@ -120,12 +124,11 @@ map.on('load', async () => {
     draw.getSnapshot().filter(f => f.id !== id).forEach(f => draw.removeFeatures([f.id]));
     draw.setMode('select');
     setPressed('edit');
-    state.roadEdge = 0;
-    state.autoEdge = true;
-    state.widthOverride = false;
+    resetRoads();
     syncFromDraw();
   });
 
+  // Click near a plot edge to select it for editing.
   map.on('click', e => {
     if (draw.getMode() === 'polygon') return;
     const ring = open(state.plot);
@@ -135,7 +138,7 @@ map.on('load', async () => {
     let best = -1, bestD = Infinity;
     ringM.forEach((a, i) => { const d = distToSegment(p, a, ringM[(i + 1) % ringM.length]); if (d < bestD) { bestD = d; best = i; } });
     const mPerPx = 156543.03 * Math.cos(e.lngLat.lat * Math.PI / 180) / 2 ** map.getZoom();
-    if (bestD < 14 * mPerPx) { state.roadEdge = best; state.autoEdge = false; state.widthOverride = false; schedule(); }
+    if (bestD < 14 * mPerPx) { state.activeEdge = best; state.activePicked = true; schedule(); }
   });
 
   const setPressed = which => {
@@ -143,7 +146,7 @@ map.on('load', async () => {
     $('btn-edit').setAttribute('aria-pressed', String(which === 'edit'));
   };
   $('btn-draw').onclick = () => { draw.clear(); draw.setMode('polygon'); setPressed('draw'); $('draw-hint').textContent = 'Click to add corners. Click the first corner (or double-click) to finish.'; };
-  $('btn-edit').onclick = () => { draw.setMode('select'); setPressed('edit'); $('draw-hint').textContent = 'Drag corners to reshape. Click an edge to set the road frontage.'; };
+  $('btn-edit').onclick = () => { draw.setMode('select'); setPressed('edit'); $('draw-hint').textContent = 'Drag corners to reshape. Click an edge to edit its road.'; };
   setPressed('edit');
 
   // Frame the plot, leaving room for the side panel (or the bottom sheet on phones).
@@ -165,25 +168,23 @@ map.on('load', async () => {
     if (!s) { $('btn-draw').click(); return; }
     draw.clear();
     draw.setMode('select'); setPressed('edit');
-    draw.addFeatures([{ id: crypto.randomUUID(), type: 'Feature', properties: { mode: 'polygon' }, geometry: { type: 'Polygon', coordinates: [s.plot] } }]);
-    state.plot = s.plot; state.roadEdge = 0; state.autoEdge = true; state.widthOverride = false;
+    loadIntoDraw(s.plot);
+    state.plot = s.plot;
+    resetRoads();
     frameplot();
     schedule();
   };
 
-  const stepEdge = d => {
-    const n = open(state.plot).length;
-    state.roadEdge = (state.roadEdge + d + n) % n;
-    state.autoEdge = false; state.widthOverride = false;
-    schedule();
-  };
+  const user = i => (state.edgeUser[i] ||= {});
+  const stepEdge = d => { const n = open(state.plot).length; state.activeEdge = ((state.activeEdge ?? 0) + d + n) % n; state.activePicked = true; schedule(); };
   $('edge-prev').onclick = () => stepEdge(-1);
   $('edge-next').onclick = () => stepEdge(1);
+  $('edge-is-road').onchange = e => { user(state.activeEdge).on = e.target.checked; schedule(); };
   $('road-width').oninput = e => {
     const v = parseFloat(e.target.value);
-    if (v >= 3 && v <= 80) { state.roadWidth = v; state.widthOverride = true; schedule(); }
+    if (v >= 3 && v <= 80) { Object.assign(user(state.activeEdge), { width: v, override: true, on: true }); schedule(); }
   };
-  $('road-reset').onclick = () => { state.widthOverride = false; schedule(); };
+  $('road-reset').onclick = () => { const u = user(state.activeEdge); u.override = false; delete u.width; schedule(); };
   $('show-envelope').onchange = e => { state.showEnvelope = e.target.checked; map.setLayoutProperty('envelope', 'visibility', e.target.checked ? 'visible' : 'none'); };
 
   update();
@@ -205,35 +206,56 @@ function plotInZone(ring) {
   return hits[0]?.properties.subzone || null;
 }
 
+// Which edges are roads, and how wide: road data unless the user said otherwise.
+function resolveRoads(ring, matches) {
+  const n = ring.length;
+  const autoOn = new Set();
+  matches?.forEach((m, i) => { if (adjoins(m)) autoOn.add(i); });
+  if (!autoOn.size) { const bi = matches ? bestEdge(matches) : -1; autoOn.add(bi >= 0 ? bi : 0); }
+  const roads = [];
+  for (let i = 0; i < n; i++) {
+    const u = state.edgeUser[i] || {};
+    if (!(u.on ?? autoOn.has(i))) continue;
+    const m = matches?.[i];
+    const useEst = m && !u.override;
+    roads.push({ edge: i, width: useEst ? m.props.est : (u.width ?? 10), name: m ? roadLabel(m.props) : '', estimated: !!useEst });
+  }
+  if (!roads.length) roads.push({ edge: 0, width: 10, name: '', estimated: false });   // a plot needs road access
+  return roads;
+}
+
+function floorTable(sel, siteArea) {
+  const groups = [];
+  let cum = 0;
+  sel.floors.forEach((f, i) => {
+    cum += f.area;
+    const g = groups.at(-1);
+    if (g && Math.abs(g.area - f.area) < 0.5 && g.cut === f.cut) { g.to = i + 1; g.top = f.top; g.cum = cum; }
+    else groups.push({ from: i + 1, to: i + 1, base: f.base, top: f.top, area: f.area, cut: f.cut, cum });
+  });
+  const total = sel.floors.reduce((s, f) => s + f.area, 0);
+  const rows = groups.map(g => `<tr class="${g.cut ? 'cut' : ''}">
+    <td>${g.from === g.to ? g.from : `${g.from}–${g.to}`}</td><td>${fmt(g.base, 1)}–${fmt(g.top, 1)}</td>
+    <td>${fmt(g.area)}${g.to > g.from ? ' each' : ''}${g.cut ? ' ✂' : ''}</td><td>${fmt(g.cum)}</td></tr>`).join('');
+  return `<details class="floors"><summary>Floor-by-floor areas: ${sel.floors.length} floors add up to ${fmt(total)} m²</summary>
+    <table><thead><tr><th>Floor</th><th>Level (m)</th><th>Area (m²)</th><th>Running total</th></tr></thead>
+    <tbody>${rows}</tbody>
+    <tfoot><tr><td colspan="2">Total</td><td colspan="2">${fmt(total)} m² ÷ ${fmt(siteArea)} m² plot = FAR ${(total / siteArea).toFixed(2)}</td></tr></tfoot></table>
+    ${groups.some(g => g.cut) ? '<p class="hint">✂ floor cut back by the road sky plane (BMA ข้อ 49).</p>' : ''}</details>`;
+}
+
 function update() {
   const ring = open(state.plot);
   if (ring.length < 3) return;
   const t0 = performance.now();
+  if (state.nEdges !== ring.length) { resetRoads(); state.nEdges = ring.length; }   // corners added/removed
 
-  // Real roads: pick the frontage edge and estimate the width unless the user chose.
   const matches = matchEdges(state.plot);
   window.__matches = matches?.map(m => m && { name: roadLabel(m.props), hw: m.props.highway, est: m.props.est, dist: +m.dist.toFixed(1) });
-  if (matches) {
-    if (state.autoEdge) { const bi = bestEdge(matches); if (bi >= 0) state.roadEdge = bi; }
-    const m = matches[state.roadEdge];
-    if (m && !state.widthOverride) { state.roadWidth = m.props.est; $('road-width').value = m.props.est; }
-    const info = $('road-info');
-    if (m) {
-      const p = m.props;
-      const service = p.highway === 'service' ? ' · service road, may be private (not a public road)' : '';
-      info.innerHTML = `Faces <b>${roadLabel(p)}</b> · OSM ${p.highway}${service}<br>` + (state.widthOverride
-        ? `Using your width ${state.roadWidth} m (estimate was ${p.est} m: ${p.src})`
-        : `<span class="est">Estimated ${p.est} m</span> (${p.src}). Check the survey and type the real right-of-way.`)
-        + (() => { const o = otherRoads(matches, state.roadEdge); return o.length ? `<br>Also faces ${o.join(', ')}. Use ◀ ▶ to switch.` : ''; })();
-      map.getSource('matched-road')?.setData({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: m.coords } });
-    } else {
-      info.textContent = 'No public road found along this edge in OpenStreetMap. Pick the frontage edge and type the width.';
-      map.getSource('matched-road')?.setData(empty);
-    }
-    $('road-reset').hidden = !(state.widthOverride && m);
-  }
+  const roadsIn = resolveRoads(ring, matches);
 
-  const site = buildSite(state.plot, { roadEdge: state.roadEdge, roadWidth: state.roadWidth, type: state.type });
+  const site = buildSite(state.plot, { roads: roadsIn, type: state.type });
+  if (!state.activePicked || state.activeEdge == null || state.activeEdge >= ring.length) state.activeEdge = site.primary.edge;
   const station = nearestStation(ring);
   const subzone = plotInZone(ring);
   const zs = $('zone-status');
@@ -241,14 +263,36 @@ function update() {
   zs.textContent = subzone ? `Plot is in ${subzone} · FAR ${ZONE.far} · open space ${ZONE.osrPct}% of floor area`
     : 'Plot is not fully inside zone ย.10 (dashed brown). Rules below are for ย.10.';
 
-  const a = ring[state.roadEdge], b = ring[(state.roadEdge + 1) % ring.length];
-  map.getSource('road-edge').setData({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: [a, b] } });
+  // Road panel: the edge being edited.
+  const ae = state.activeEdge;
+  const aRoad = roadsIn.find(r => r.edge === ae);
+  const am = matches?.[ae];
+  const u = state.edgeUser[ae] || {};
+  $('edge-label').textContent = `Edge ${ae + 1} of ${ring.length} · ${(site.ringM && Math.hypot(site.ringM[(ae + 1) % ring.length][0] - site.ringM[ae][0], site.ringM[(ae + 1) % ring.length][1] - site.ringM[ae][1])).toFixed(1)} m`;
+  $('edge-is-road').checked = !!aRoad;
+  const wInput = $('road-width');
+  if (document.activeElement !== wInput) wInput.value = aRoad ? aRoad.width : (am ? am.props.est : '');
+  wInput.disabled = !aRoad;
+  const info = $('road-info');
+  if (!matches) info.textContent = 'Looking up roads…';
+  else if (am) {
+    const p = am.props;
+    const service = p.highway === 'service' ? ' · service road, may be private' : '';
+    info.innerHTML = `<b>${roadLabel(p)}</b> · OSM ${p.highway}${service}<br>` + (u.override
+      ? `Using your width ${u.width} m (estimate was ${p.est} m: ${p.src})`
+      : `<span class="est">Estimated ${p.est} m</span> (${p.src}). Check the survey and type the real right-of-way.`);
+  } else info.textContent = aRoad ? 'No road found here in OpenStreetMap; using the width you set.' : 'No public road along this edge in OpenStreetMap: treated as a neighbour boundary.';
+  $('road-reset').hidden = !(u.override && am);
+  map.getSource('matched-road')?.setData({ type: 'FeatureCollection', features: roadsIn.map(r => matches?.[r.edge]).filter(Boolean)
+    .map(m => ({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: m.coords } })) });
+  const seg = i => [ring[i], ring[(i + 1) % ring.length]];
+  map.getSource('road-edge').setData({ type: 'FeatureCollection', features: roadsIn.map(r => ({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: seg(r.edge) } })) });
+  map.getSource('active-edge').setData({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: seg(ae) } });
   hideBuildingsOnPlot();
-  $('edge-label').textContent = `${state.roadEdge + 1} of ${ring.length} · ${site.frontage.toFixed(1)} m`;
 
   if (!site.simple) {
     $('site').innerHTML = '<dt class="fail">The plot outline crosses itself. Move a corner so edges do not intersect.</dt><dd></dd>';
-    $('tabs').innerHTML = ''; $('design').innerHTML = '';
+    $('tabs').innerHTML = ''; $('design').innerHTML = ''; $('roads-summary').textContent = '';
     map.getSource('envelope').setData(empty); map.getSource('design').setData(empty);
     return;
   }
@@ -258,7 +302,10 @@ function update() {
   const sel = designs.find(d => d.id === state.selected);
   const mode = site.modes[sel.mode];
   const top = Math.max(sel.height * 1.12, sel.height + 6, 24);
-  const tiers = envelopeTiers(site, mode, mode.maxHeight === Infinity ? top : mode.maxHeight);
+  const tiers = envelopeTiers(site, mode, mode.maxHeight === Infinity ? top : mode.maxHeight, sel.gov);
+
+  $('roads-summary').innerHTML = `Roads used: ${site.roads.map(r => `<b>${r.name || `edge ${r.edge + 1}`}</b> ${r.W} m${roadsIn.find(x => x.edge === r.edge)?.estimated ? ' (est.)' : ''}`).join(', ')}.`
+    + (site.roads.length > 1 ? `<br>Height is measured from the road nearest the building (BMA ข้อ 49): for design ${sel.id}, ${sel.govName}.` : '');
 
   map.getSource('envelope').setData({
     type: 'FeatureCollection',
@@ -271,17 +318,17 @@ function update() {
     }))),
   });
 
-  const H = site.modes.high;
+  const H = site.modes.high, P = site.primary;
   $('site').innerHTML = [
     ['Plot area', `${fmt(site.area)} m²`],
     ['Max floor area, high-rise', H.gfaCap < ZONE.far * site.area - 1
-      ? `${fmt(H.gfaCap)} m² <span class="fail">(road &lt; ${BC.hrRoadMinBig} m caps it; FAR 8 alone: ${fmt(ZONE.far * site.area)})</span>`
+      ? `${fmt(H.gfaCap)} m² <span class="fail">(no road ≥ ${BC.hrRoadMinBig} m caps it; FAR 8 alone: ${fmt(ZONE.far * site.area)})</span>`
       : `${fmt(H.gfaCap)} m² (FAR ${ZONE.far})`],
     ['Max floor area, low-rise', `${fmt(site.modes.low.gfaCap)} m² (FAR ${ZONE.far})`],
-    ['Road building line', `${site.buildingLine.toFixed(1)} m from road edge`],
-    ['Sky plane starts at', `${fmt(site.skyFree(H), 1)} m (high-rise)`],
-    ['High-rise allowed here', site.hrSite.ok ? '<span class="pass">yes</span>'
-      : `<span class="fail">no</span> (${!site.hrSite.frontageOk ? `frontage ${site.frontage.toFixed(1)} < ${BC.frontageMin} m` : `road ${site.W} < ${BC.hrRoadMin} m`})`],
+    ['Road building line', site.roads.map(r => `${r.buildingLine.toFixed(1)} m (${r.W} m road)`).join(', ')],
+    ['Sky plane starts at', `${fmt(site.skyFree(H, sel.gov), 1)} m (high-rise, ${sel.govName})`],
+    ['High-rise allowed here', site.hrSite.ok ? `<span class="pass">yes</span> (via ${P.name || `edge ${P.edge + 1}`})`
+      : `<span class="fail">no</span> (no side ≥ ${BC.frontageMin} m on a road ≥ ${BC.hrRoadMin} m)`],
     ['Nearest transit station', stations === null ? 'station data unavailable'
       : station ? `${station.name}, ${fmt(station.dist)} m ${station.dist <= STATION_RADIUS ? '<span class="pass">(≤ 500 m)</span>' : '(> 500 m)'}` : 'none within 3 km'],
   ].map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
@@ -291,6 +338,7 @@ function update() {
   $('tabs').querySelectorAll('button').forEach(btn => btn.onclick = () => { state.selected = btn.dataset.id; update(); });
 
   const fails = sel.checks.filter(c => c.kind !== 'note' && !c.pass);
+  const wasOpen = document.querySelector('#design details.floors')?.open;
   $('design').innerHTML = `
     <p class="blurb">${sel.blurb}</p>
     <p class="verdict ${sel.pass ? 'pass' : 'fail'}">${sel.pass ? 'Fits every rule checked' : `Fails ${fails.length} rule${fails.length > 1 ? 's' : ''}: ${fails.map(c => c.label).join(', ')}`}</p>
@@ -301,10 +349,17 @@ function update() {
       <dt>Total floor area</dt><dd>${fmt(sel.gfa)} m² (FAR ${(sel.gfa / site.area).toFixed(2)})</dd>
       <dt>Yield (est.)</dt><dd>${sel.yieldText}</dd>
     </dl>
+    ${floorTable(sel, site.area)}
     <ul class="checks">${sel.checks.map(c => `<li class="${c.kind}">
       <span class="ic ${c.kind === 'note' ? '' : c.pass ? 'pass' : 'fail'}">${c.kind === 'note' ? 'i' : c.pass ? '✓' : '✗'}</span>
       <span>${c.label}</span><span class="val">${c.value}</span>
       <span class="lim">${c.limit} · ${c.src}</span></li>`).join('')}</ul>`;
+  if (wasOpen) document.querySelector('#design details.floors').open = true;
 
-  window.__state = { site: { area: site.area, frontage: site.frontage, hrOk: site.hrSite.ok }, designs: designs.map(d => ({ id: d.id, pass: d.pass, floors: d.floorsCount, height: d.height, gfa: d.gfa, ground: d.ground, checks: d.checks.map(c => [c.label, c.value, c.pass]) })), ms: performance.now() - t0 };
+  window.__state = {
+    site: { area: site.area, frontage: site.frontage, hrOk: site.hrSite.ok, roads: site.roads.map(r => ({ edge: r.edge, W: r.W, name: r.name })) },
+    designs: designs.map(d => ({ id: d.id, pass: d.pass, floors: d.floorsCount, height: d.height, gfa: d.gfa, ground: d.ground, gov: d.govName,
+      sum: d.floors.reduce((s, f) => s + f.area, 0), checks: d.checks.map(c => [c.label, c.value, c.pass]) })),
+    ms: performance.now() - t0,
+  };
 }

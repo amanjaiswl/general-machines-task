@@ -42,15 +42,17 @@
   </section>
 
   <section>
-    <h2>Road</h2>
+    <h2>Roads</h2>
+    <p class="hint" id="roads-summary"></p>
     <div class="field">
-      <span>Road-facing edge <span class="swatch" aria-hidden="true"></span></span>
+      <span>Edit an edge <span class="hint">(or click it on the map)</span></span>
       <span class="row tight">
         <button id="edge-prev" type="button" class="secondary" aria-label="Previous edge">◀</button>
         <output id="edge-label">–</output>
         <button id="edge-next" type="button" class="secondary" aria-label="Next edge">▶</button>
       </span>
     </div>
+    <label class="check"><input id="edge-is-road" type="checkbox"> Public road along this edge <span class="swatch" aria-hidden="true"></span></label>
     <label>Road width, right-of-way (m)
       <input id="road-width" type="number" min="3" max="80" step="0.5" value="12">
     </label>
