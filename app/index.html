@@ -3,14 +3,67 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>TBD</title>
+<title>Plot Envelope Bangkok</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@6.19.0/dist/maplibre-gl.css">
 <link rel="stylesheet" href="style.css">
+<script type="importmap">
+{
+  "imports": {
+    "maplibre-gl": "https://cdn.jsdelivr.net/npm/maplibre-gl@6.19.0/dist/maplibre-gl.mjs",
+    "terra-draw": "https://cdn.jsdelivr.net/npm/terra-draw@1.40.0/dist/terra-draw.modern.js",
+    "terra-draw-maplibre-gl-adapter": "https://cdn.jsdelivr.net/npm/terra-draw-maplibre-gl-adapter@1.5.0/dist/terra-draw-maplibre-gl-adapter.modern.js",
+    "polygon-clipping": "https://cdn.jsdelivr.net/npm/polygon-clipping@0.15.7/+esm"
+  }
+}
+</script>
 </head>
 <body>
-<main id="app">
-  <h1>TBD</h1>
-  <p>Placeholder. Replace once the brief is known.</p>
-</main>
-<script src="main.js"></script>
+<div id="map" aria-label="Map of the plot and its surroundings"></div>
+<aside id="panel">
+  <header>
+    <h1>Plot envelope</h1>
+    <p class="sub">Bangkok · what you can build on a plot</p>
+  </header>
+
+  <section>
+    <h2>Plot</h2>
+    <div class="row">
+      <button id="btn-draw" type="button">Draw new plot</button>
+      <button id="btn-edit" type="button" class="secondary">Edit vertices</button>
+    </div>
+    <p class="hint" id="draw-hint">Drag vertices to reshape. Click an edge to mark it as the road frontage.</p>
+  </section>
+
+  <section>
+    <h2>Road</h2>
+    <div class="field">
+      <span>Road-facing edge <span class="swatch" aria-hidden="true"></span></span>
+      <span class="row tight">
+        <button id="edge-prev" type="button" class="secondary" aria-label="Previous edge">◀</button>
+        <output id="edge-label">–</output>
+        <button id="edge-next" type="button" class="secondary" aria-label="Next edge">▶</button>
+      </span>
+    </div>
+    <label>Road width (m)
+      <input id="road-width" type="number" min="2" max="80" step="0.5" value="12">
+    </label>
+  </section>
+
+  <section>
+    <h2>Building</h2>
+    <label>Type
+      <select id="building-type">
+        <option value="condo" selected>Condominium</option>
+      </select>
+    </label>
+  </section>
+
+  <section>
+    <h2>Result <span class="badge" title="Rule values are placeholders until verified">placeholder rules</span></h2>
+    <dl id="results"></dl>
+    <p class="error" id="error" hidden></p>
+  </section>
+</aside>
+<script type="module" src="js/main.js"></script>
 </body>
 </html>
