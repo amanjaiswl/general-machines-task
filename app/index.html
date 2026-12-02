@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Plot Envelope Bangkok</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@6.19.0/dist/maplibre-gl.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+Thai:wght@400;600&display=swap">
 <link rel="stylesheet" href="style.css">
 <script type="importmap">
 {
@@ -22,16 +25,17 @@
 <aside id="panel">
   <header>
     <h1>Plot envelope</h1>
-    <p class="sub">Bangkok · what you can build on a plot</p>
+    <p class="sub">What a condo can be on a Bangkok plot · zone ย.10</p>
+    <p id="zone-status" class="zone"></p>
   </header>
 
   <section>
     <h2>Plot</h2>
     <div class="row">
       <button id="btn-draw" type="button">Draw new plot</button>
-      <button id="btn-edit" type="button" class="secondary">Edit vertices</button>
+      <button id="btn-edit" type="button" class="secondary">Edit corners</button>
     </div>
-    <p class="hint" id="draw-hint">Drag vertices to reshape. Click an edge to mark it as the road frontage.</p>
+    <p class="hint" id="draw-hint">Drag corners to reshape. Click an edge to set the road frontage.</p>
   </section>
 
   <section>
@@ -44,8 +48,8 @@
         <button id="edge-next" type="button" class="secondary" aria-label="Next edge">▶</button>
       </span>
     </div>
-    <label>Road width (m)
-      <input id="road-width" type="number" min="2" max="80" step="0.5" value="12">
+    <label>Road width, right-of-way (m)
+      <input id="road-width" type="number" min="3" max="80" step="0.5" value="12">
     </label>
   </section>
 
@@ -53,16 +57,27 @@
     <h2>Building</h2>
     <label>Type
       <select id="building-type">
-        <option value="condo" selected>Condominium</option>
+        <option value="condo" selected>Condominium (อาคารอยู่อาศัยรวม)</option>
       </select>
     </label>
+    <label class="check"><input id="show-envelope" type="checkbox" checked> Show allowed space</label>
   </section>
 
   <section>
-    <h2>Result <span class="badge" title="Rule values are placeholders until verified">placeholder rules</span></h2>
-    <dl id="results"></dl>
-    <p class="error" id="error" hidden></p>
+    <h2>Site rules</h2>
+    <dl id="site"></dl>
   </section>
+
+  <section>
+    <h2>Designs</h2>
+    <div id="tabs" class="tabs" role="tablist"></div>
+    <div id="design"></div>
+  </section>
+
+  <footer class="foot">
+    Rules: Bangkok Comprehensive Plan B.E. 2556 (in force; 4th revision pending), Building Control Act MR 33, BMA Building Control Ordinance 2544.
+    A concept tool, not a permit check. <a href="https://github.com/amanjaiswl/general-machines-task" target="_blank" rel="noopener">Sources and method</a>.
+  </footer>
 </aside>
 <script type="module" src="js/main.js"></script>
 </body>

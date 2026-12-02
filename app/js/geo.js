@@ -27,7 +27,7 @@ export function signedArea(ring) {
   return a / 2;
 }
 
-// Area of a polygon-clipping MultiPolygon (outer rings minus holes).
+// Area of a MultiPolygon (outer rings minus holes).
 export function multiArea(mp) {
   let a = 0;
   for (const poly of mp) poly.forEach((ring, i) => { a += (i === 0 ? 1 : -1) * Math.abs(signedArea(ring)); });
@@ -39,8 +39,14 @@ export function centroidLL(ringLL) {
   return [r.reduce((s, p) => s + p[0], 0) / r.length, r.reduce((s, p) => s + p[1], 0) / r.length];
 }
 
+export const sub = (a, b) => [a[0] - b[0], a[1] - b[1]];
+export const len = v => Math.hypot(v[0], v[1]);
+
 // Capsule: every point within distance d of segment ab, as a closed ring.
-export function capsule(a, b, d, arcSteps = 10) {
+// The arcs are circumscribed (radius d / cos(step/2)) so the polygon always
+// contains the true capsule: setbacks err on the legal side, by < 1.3%.
+export function capsule(a, b, dTrue, arcSteps = 10) {
+  const d = dTrue / Math.cos(Math.PI / (2 * arcSteps));
   const ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
   const pts = [];
   for (let i = 0; i <= arcSteps; i++) {
@@ -54,37 +60,106 @@ export function capsule(a, b, d, arcSteps = 10) {
   return close(pts);
 }
 
-// Area inside the plot that is at least dists[i] from boundary edge i
-// (edge i runs from vertex i to vertex i+1). Correct for concave plots,
-// unlike intersecting per-edge half-planes. Returns a MultiPolygon.
-export function setbackRegion(ringM, dists) {
+// Segment ab extended by L at both ends (used to cut with an infinite line).
+export function extend(a, b, L = 2000) {
+  const d = sub(b, a), n = len(d) || 1, u = [d[0] / n, d[1] / n];
+  return [[a[0] - u[0] * L, a[1] - u[1] * L], [b[0] + u[0] * L, b[1] + u[1] * L]];
+}
+
+export const difference = (a, ...b) => (b.length ? polygonClipping.difference(a, ...b) : a);
+export const intersection = (a, b) => polygonClipping.intersection(a, b);
+
+// Plot (open ring, metres) minus a strip of width dists[i] along each edge i,
+// minus any extra cut regions. Correct for concave plots. Returns a MultiPolygon.
+export function setbackRegion(ringM, dists, extraCuts = []) {
   const r = open(ringM);
-  const plot = [close(r)];
   const cuts = [];
   r.forEach((a, i) => {
     const d = dists[i] ?? 0;
     if (d > 0) cuts.push([capsule(a, r[(i + 1) % r.length], d)]);
   });
-  return cuts.length ? polygonClipping.difference(plot, ...cuts) : [plot];
+  return difference([[close(r)]], ...cuts, ...extraCuts);
 }
 
 export function isSimple(ringM) {
   const r = open(ringM), n = r.length;
   if (n < 3) return false;
-  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
-  const hit = (p1, p2, p3, p4) => {
-    const d1 = cross(p3, p4, p1), d2 = cross(p3, p4, p2), d3 = cross(p1, p2, p3), d4 = cross(p1, p2, p4);
-    return ((d1 > 0) !== (d2 > 0)) && ((d3 > 0) !== (d4 > 0));
-  };
   for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
     if (j - i <= 1 || (i === 0 && j === n - 1)) continue;
-    if (hit(r[i], r[(i + 1) % n], r[j], r[(j + 1) % n])) return false;
+    if (segIntersect(r[i], r[(i + 1) % n], r[j], r[(j + 1) % n])) return false;
   }
   return true;
+}
+
+const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+function segIntersect(p1, p2, p3, p4) {
+  const d1 = cross(p3, p4, p1), d2 = cross(p3, p4, p2), d3 = cross(p1, p2, p3), d4 = cross(p1, p2, p4);
+  return ((d1 > 0) !== (d2 > 0)) && ((d3 > 0) !== (d4 > 0));
 }
 
 export function distToSegment(p, a, b) {
   const dx = b[0] - a[0], dy = b[1] - a[1];
   const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy || 1)));
   return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
+}
+
+// Perpendicular distance from p to the infinite line through a and b.
+export function distToLine(p, a, b) {
+  const d = sub(b, a);
+  return Math.abs(cross(a, b, p)) / (len(d) || 1);
+}
+
+export function segSegDist(a, b, c, d) {
+  if (segIntersect(a, b, c, d)) return 0;
+  return Math.min(distToSegment(a, c, d), distToSegment(b, c, d), distToSegment(c, a, b), distToSegment(d, a, b));
+}
+
+// Smallest distance between any edge of a MultiPolygon and segment ab.
+export function mpDistToSegment(mp, a, b) {
+  let m = Infinity;
+  for (const poly of mp) for (const ring of poly) {
+    const r = open(ring);
+    for (let i = 0; i < r.length; i++) m = Math.min(m, segSegDist(r[i], r[(i + 1) % r.length], a, b));
+  }
+  return m;
+}
+
+export function mpVertices(mp) {
+  const out = [];
+  for (const poly of mp) for (const ring of poly) out.push(...open(ring));
+  return out;
+}
+
+export function pointInRing(p, ring) {
+  const r = open(ring);
+  let c = false;
+  for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+    const [xi, yi] = r[i], [xj, yj] = r[j];
+    if ((yi > p[1]) !== (yj > p[1]) && p[0] < ((xj - xi) * (p[1] - yi)) / (yj - yi) + xi) c = !c;
+  }
+  return c;
+}
+
+export function pointInMP(p, mp) {
+  return mp.some(poly => pointInRing(p, poly[0]) && !poly.slice(1).some(h => pointInRing(p, h)));
+}
+
+// Approximate pole of inaccessibility: the interior point farthest from the boundary.
+export function interiorPoint(mp, steps = 24) {
+  const v = mpVertices(mp);
+  if (!v.length) return null;
+  const xs = v.map(p => p[0]), ys = v.map(p => p[1]);
+  const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  let best = null, bestD = -1;
+  for (let i = 0; i <= steps; i++) for (let j = 0; j <= steps; j++) {
+    const p = [x0 + ((x1 - x0) * i) / steps, y0 + ((y1 - y0) * j) / steps];
+    if (!pointInMP(p, mp)) continue;
+    let d = Infinity;
+    for (const poly of mp) for (const ring of poly) {
+      const r = open(ring);
+      for (let k = 0; k < r.length; k++) d = Math.min(d, distToSegment(p, r[k], r[(k + 1) % r.length]));
+    }
+    if (d > bestD) { bestD = d; best = p; }
+  }
+  return best && { point: best, clearance: bestD };
 }
