@@ -2,14 +2,19 @@
 """Export raw Claude Code session transcripts for submission.
 Usage: python3 -I scripts/export_transcripts.py [OUT_DIR]
 Copies every raw .jsonl (main + subagent) unmodified, renders a readable .md per
-session, writes a sha256 manifest, and WARNS (never edits) if an access key-like
-string appears. Output goes outside the repo (default ~/gm-transcripts)."""
+session, writes a sha256 manifest, and WARNS (never edits) where the real access key
+(~/.gm/access_key) appears, plus any other standalone 32-character code. Covers the
+main checkout's project dir and any worktree project dirs. Output goes outside the
+repo (default ~/gm-transcripts)."""
 import hashlib, json, re, shutil, sys
 from pathlib import Path
 
-SRC = Path.home() / ".claude/projects/-mnt-d-gen-machines"
+PROJECTS = Path.home() / ".claude/projects"
+SRCS = sorted(PROJECTS.glob("-mnt-d-gen-machines*"))
 OUT = Path(sys.argv[1]).expanduser() if len(sys.argv) > 1 else Path.home() / "gm-transcripts"
-KEY = re.compile(r"\b[0-9a-f]{32}\b")
+KEY = re.compile(r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{32}(?![A-Za-z0-9_-])")
+_k = Path.home() / ".gm/access_key"
+REAL_KEY = _k.read_text().strip() if _k.exists() else None
 
 def render(p):
     lines = []
@@ -27,8 +32,9 @@ def render(p):
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     manifest = []
-    for p in sorted(SRC.rglob("*.jsonl")):
-        rel = p.relative_to(SRC)
+    files = [(src, p) for src in SRCS for p in sorted(src.rglob("*.jsonl"))]
+    for src, p in files:
+        rel = p.relative_to(PROJECTS)
         dst = OUT / "raw" / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(p, dst)
@@ -37,8 +43,11 @@ def main():
         md.write_text(render(p))
         h = hashlib.sha256(p.read_bytes()).hexdigest()
         manifest.append(f"{h}  {rel}")
-        hits = set(KEY.findall(p.read_text(errors="replace")))
-        if hits: print(f"WARNING: {rel} has {len(hits)} 32-hex string(s) (possible access key). Review before sharing.")
+        text = p.read_text(errors="replace")
+        if REAL_KEY and REAL_KEY in text:
+            print(f"KEY: {rel} contains your real access key {text.count(REAL_KEY)} time(s). Expected if you started here; it is shared with General Machines only.")
+        other = set(KEY.findall(text)) - {REAL_KEY}
+        if other: print(f"note: {rel} has {len(other)} other standalone 32-char code(s). Probably IDs or hashes; skim if unsure.")
     (OUT / "MANIFEST.sha256").write_text("\n".join(manifest) + "\n")
     print(f"Exported {len(manifest)} file(s) to {OUT}")
 main()
