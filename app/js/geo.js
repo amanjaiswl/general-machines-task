@@ -43,21 +43,23 @@ export const sub = (a, b) => [a[0] - b[0], a[1] - b[1]];
 export const len = v => Math.hypot(v[0], v[1]);
 
 // Capsule: every point within distance d of segment ab, as a closed ring.
-// The arcs are circumscribed (radius d / cos(step/2)) so the polygon always
-// contains the true capsule: setbacks err on the legal side, by < 1.3%.
-export function capsule(a, b, dTrue, arcSteps = 10) {
-  const d = dTrue / Math.cos(Math.PI / (2 * arcSteps));
+// Straight sides are exact. Each end cap is a circumscribed polygon: its edges
+// are tangent to the true circle (vertices at radius d / cos(step/2), offset by
+// half a step), so the polygon always contains the true capsule and setbacks
+// never come out short. Excess is confined to the rounded corners.
+export function capsule(a, b, d, arcSteps = 10) {
   const ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
-  const pts = [];
-  for (let i = 0; i <= arcSteps; i++) {
-    const t = ang - Math.PI / 2 + (Math.PI * i) / arcSteps;
-    pts.push([b[0] + d * Math.cos(t), b[1] + d * Math.sin(t)]);
-  }
-  for (let i = 0; i <= arcSteps; i++) {
-    const t = ang + Math.PI / 2 + (Math.PI * i) / arcSteps;
-    pts.push([a[0] + d * Math.cos(t), a[1] + d * Math.sin(t)]);
-  }
-  return close(pts);
+  const step = Math.PI / arcSteps, rOut = d / Math.cos(step / 2);
+  const cap = (c, t0) => {
+    const pts = [[c[0] + d * Math.cos(t0), c[1] + d * Math.sin(t0)]];
+    for (let i = 0; i < arcSteps; i++) {
+      const t = t0 + step / 2 + i * step;
+      pts.push([c[0] + rOut * Math.cos(t), c[1] + rOut * Math.sin(t)]);
+    }
+    pts.push([c[0] + d * Math.cos(t0 + Math.PI), c[1] + d * Math.sin(t0 + Math.PI)]);
+    return pts;
+  };
+  return close([...cap(b, ang - Math.PI / 2), ...cap(a, ang + Math.PI / 2)]);
 }
 
 // Segment ab extended by L at both ends (used to cut with an infinite line).
@@ -79,6 +81,33 @@ export function setbackRegion(ringM, dists, extraCuts = []) {
     if (d > 0) cuts.push([capsule(a, r[(i + 1) % r.length], d)]);
   });
   return difference([[close(r)]], ...cuts, ...extraCuts);
+}
+
+// Keep the part of a MultiPolygon where dot(p − origin, normal) ≥ offset
+// (normal is a unit vector). Sutherland–Hodgman per ring: linear time and
+// exact for concave rings too (it may leave zero-width slivers along the
+// cut line, which do not change area and lie inside the allowed side).
+export function clipHalfPlane(mp, origin, normal, offset) {
+  const s = p => (p[0] - origin[0]) * normal[0] + (p[1] - origin[1]) * normal[1] - offset;
+  const out = [];
+  for (const poly of mp) {
+    const rings = [];
+    for (const ring of poly) {
+      const r = open(ring), res = [];
+      for (let i = 0; i < r.length; i++) {
+        const p = r[i], q = r[(i + 1) % r.length], sp = s(p), sq = s(q);
+        if (sp >= 0) res.push(p);
+        if ((sp >= 0) !== (sq >= 0)) {
+          const t = sp / (sp - sq);
+          res.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]);
+        }
+      }
+      if (res.length >= 3) rings.push(close(res));
+      else if (rings.length === 0) break;   // outer ring gone: drop the polygon
+    }
+    if (rings.length) out.push(rings);
+  }
+  return out;
 }
 
 export function isSimple(ringM) {

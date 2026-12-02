@@ -16,7 +16,9 @@ function stack(site, mode, footprint, { maxFloors = 120 } = {}) {
   for (let i = 0; i < maxFloors; i++) {
     const base = i * fh, top = base + fh;
     if (top > mode.maxHeight + 1e-6) break;
-    const mp = intersection(footprint, site.region(mode, top));
+    // The footprint already lies inside the setback region, so the floor is
+    // just the footprint clipped by the sky-plane half-plane at this height.
+    const mp = site.skyOffset(top) > 0 ? site.clipAt(footprint, top) : footprint;
     const area = multiArea(mp);
     if (area < ASSUME.minFloor) break;
     if (gfa + area > mode.gfaCap + 1e-6) break;
@@ -33,7 +35,7 @@ function coverageLimited(site, mode, targetGFA, coverCap = Infinity) {
   const maxCover = Math.min(site.area - requiredOpen(site, mode, targetGFA), coverCap);
   let lo = 0, hi = 60;
   if (multiArea(site.region(mode, fh)) <= maxCover) return site.region(mode, fh);
-  for (let k = 0; k < 22; k++) {
+  for (let k = 0; k < 14; k++) {          // 60 m / 2^14 ≈ 4 mm resolution
     const mid = (lo + hi) / 2;
     if (multiArea(site.region(mode, fh, mid)) > maxCover) lo = mid; else hi = mid;
   }

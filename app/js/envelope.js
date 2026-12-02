@@ -1,6 +1,6 @@
 // The site model: plot geometry in metres plus the legal "allowed space" for
 // a high-rise (≥ 23 m) and a low-rise (< 23 m) condo in zone ย.10.
-import { makeFrame, open, signedArea, multiArea, setbackRegion, centroidLL, isSimple, capsule, extend, len, sub } from './geo.js';
+import { makeFrame, open, signedArea, multiArea, setbackRegion, centroidLL, isSimple, clipHalfPlane, len, sub } from './geo.js';
 import { ZONE, BC, ASSUME, roadBuildingLine, lowSide } from './rules.js';
 
 export function buildSite(plotLL, { roadEdge, roadWidth }) {
@@ -35,21 +35,28 @@ export function buildSite(plotLL, { roadEdge, roadWidth }) {
   };
 
   const dists = m => ringM.map((_, i) => (i === roadEdge ? m.roadSetback : m.sideSetback));
-  const [lineA, lineB] = extend(roadA, roadB);
 
-  // Allowed region at height h: setbacks, plus the BMA ข้อ 49 sky plane
-  // h ≤ 2 × (W + d)  ⇔  d ≥ h/2 − W, where d is distance from the road edge.
-  // Cut with a strip around the (extended) road line; the strip's far half
-  // lies outside the plot, so only the plot side is affected.
-  const cache = new Map();
+  // Unit normal of the road edge pointing into the plot (ring orientation decides the side).
+  const ccw = signedArea(ringM) > 0;
+  const e = sub(roadB, roadA), el = len(e) || 1;
+  const inward = ccw ? [-e[1] / el, e[0] / el] : [e[1] / el, -e[0] / el];
+
+  // Setback region: the expensive boolean op, done once per (mode, extra).
+  const baseCache = new Map();
+  function base(mode, extra = 0) {
+    const key = `${mode.key}|${extra.toFixed(4)}`;
+    if (!baseCache.has(key)) baseCache.set(key, simple ? setbackRegion(ringM, dists(mode).map(d => d + extra)) : []);
+    return baseCache.get(key);
+  }
+
+  // BMA ข้อ 49 sky plane: h ≤ 2 × (W + d)  ⇔  d ≥ h/2 − W, with d the distance
+  // from the road line into the plot. That is a half-plane parallel to the road,
+  // so the region at height h is the setback region clipped by it.
+  const skyOffset = h => h / BC.skyFactor - W;
+  const clipAt = (mp, h) => clipHalfPlane(mp, roadA, inward, skyOffset(h));
   function region(mode, h, extra = 0) {
-    const key = `${mode.key}|${h.toFixed(2)}|${extra.toFixed(3)}`;
-    if (cache.has(key)) return cache.get(key);
-    const sky = h / BC.skyFactor - W;
-    const cuts = sky > mode.roadSetback + extra ? [[capsule(lineA, lineB, sky, 2)]] : [];
-    const r = simple ? setbackRegion(ringM, dists(mode).map(d => d + extra), cuts) : [];
-    cache.set(key, r);
-    return r;
+    const b = base(mode, extra);
+    return skyOffset(h) > 0 ? clipAt(b, h) : b;
   }
 
   // Height below which the sky plane does not bite (the face sits at the road setback).
@@ -57,7 +64,7 @@ export function buildSite(plotLL, { roadEdge, roadWidth }) {
 
   return {
     frame, ringM, ringLL, n, area, simple, W, roadEdge, roadA, roadB, frontage, buildingLine,
-    hrSite, modes, region, skyFree,
+    hrSite, modes, region, skyFree, clipAt, skyOffset,
     toLLMulti: mp => mp.map(poly => poly.map(ring => ring.map(frame.toLL))),
   };
 }
